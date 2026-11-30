@@ -1,1149 +1,3090 @@
--- ==================== 灵动岛 · 极客视听版 (手机九宫格/美化音乐/绝对防Bug) ====================
--- 适配：PC端与移动端通用，没有任何前置依赖，直接运行。
+-- ===== 01_core.lua =====
+-- =====================================================================
+--  YG Universal  |  Roblox 通用功能库
+--  目标执行器: Solara (其它执行器走 mount 回退链也能跑)
+--  ---------------------------------------------------------------------
+--  用法:
+--    A. LocalScript: 放到 StarterPlayer / StarterPlayerScripts
+--    B. 执行器: 保存为 YG_Universal.lua 然后
+--         loadstring(readfile("YG_Universal.lua"))()
+--  ---------------------------------------------------------------------
+--  加功能的唯一方式:
+--    在文件末尾 FEATURES 区里写一段 YGF.register(...)
+--    GUI 列表会自动多出一行, 不需要碰框架代码
+-- =====================================================================
 
-local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-local Lighting = game:GetService("Lighting")
-local SoundService = game:GetService("SoundService")
+local Players      = game:GetService("Players")
+local RunService   = game:GetService("RunService")
+local UIS          = game:GetService("UserInputService")
+local Workspace    = game:GetService("Workspace")
+local Lighting     = game:GetService("Lighting")
+local Tween        = game:GetService("TweenService")
+local StarterGui   = game:GetService("StarterGui")
+local CoreGui      = game:GetService("CoreGui")
+local HttpService  = game:GetService("HttpService")
 
-local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
+local LocalPlayer  = Players.LocalPlayer
+local Camera       = Workspace.CurrentCamera
 
--- ==================== 音效系统 ====================
-local function playSound(soundId)
-	pcall(function()
-		local sound = Instance.new("Sound")
-		sound.SoundId = "rbxassetid://" .. soundId
-		sound.Volume = 0.2
-		sound.Parent = SoundService
-		sound:Play()
-		task.delay(2, function() if sound then sound:Destroy() end end)
-	end)
-end
-local sndClick = 6895079853 
-local sndToggle = 6895077728 
-local sndWarn = 6895072181 
-
--- ==================== 高级配色主题 ====================
-local ThemePresets = {
-	["赛博蓝"] = { Color = Color3.fromRGB(0, 160, 255), Grad = ColorSequence.new(Color3.fromRGB(0, 160, 255), Color3.fromRGB(180, 0, 255)) },
-	["猛男粉"] = { Color = Color3.fromRGB(255, 105, 180), Grad = ColorSequence.new(Color3.fromRGB(255, 105, 180), Color3.fromRGB(255, 20, 147)) },
-	["炫酷紫"] = { Color = Color3.fromRGB(138, 43, 226), Grad = ColorSequence.new(Color3.fromRGB(138, 43, 226), Color3.fromRGB(75, 0, 130)) },
-	["原谅绿"] = { Color = Color3.fromRGB(50, 205, 50), Grad = ColorSequence.new(Color3.fromRGB(50, 205, 50), Color3.fromRGB(0, 100, 0)) },
-	["黑金"]   = { Color = Color3.fromRGB(255, 215, 0), Grad = ColorSequence.new(Color3.fromRGB(255, 215, 0), Color3.fromRGB(184, 134, 11)) }
+local YGF   = {}
+local U     = {}
+local STATE = {
+    order   = {},
+    byId    = {},
+    conn    = nil,
+    frameMs = 0,
+    running = true,
 }
 
-local THEME = {
-	BgDark = Color3.fromRGB(12, 12, 18),
-	BgPanel = Color3.fromRGB(28, 28, 38),
-	Accent = ThemePresets["赛博蓝"].Color,
-	AccentGrad = ThemePresets["赛博蓝"].Grad,
-	TextWhite = Color3.fromRGB(255, 255, 255),
-	TextGray = Color3.fromRGB(170, 170, 180),
-	Success = Color3.fromRGB(40, 220, 120),
-	Danger = Color3.fromRGB(255, 60, 80)
+YGF.U     = U
+YGF.STATE = STATE
+YGF.GUI   = {}
+YGF.EX    = {}
+YGF.Hooks = {
+    onStateChanged = nil,
+    onRefreshGui   = nil,
 }
 
--- ==================== 全局状态机 (防功能丢失) ====================
-local GlobalState = {
-	IsFlying = false, IsNoclipping = false, IsInfJump = false, IsFreecam = false,
-	IsAutoAttack = false, IsAutoRun = false, IsAutoJump = false, IsLockHealth = false,
-	IsMagnet = false, IsAutoAim = false, IsNoFall = false,
-	IsKillAura = false, IsGodMode = false, IsHitboxExpand = false,
-	IsAutoPrompt = false, IsGhostTrail = false, IsDisco = false,
-	TargetWalkSpeed = 16, TargetJumpPower = 50,
-	FlyBV = nil, FlyConn = nil, NoclipConn = nil, InfJumpConn = nil, 
-	AutoAttackConn = nil, AutoRunConn = nil, AutoJumpConn = nil, LockHealthConn = nil,
-	MagnetConn = nil, AutoAimConn = nil, NoFallConn = nil, KillAuraConn = nil, GodModeConn = nil, HitboxConn = nil,
-	AutoPromptConn = nil, GhostTrailConn = nil, DiscoBall = nil,
-	AntiCheatWarning = Instance.new("BindableEvent")
-}
-
-local MusicPlayer = Instance.new("Sound")
-MusicPlayer.Name = "GlobalMusicPlayer"
-MusicPlayer.Volume = 0.5
-MusicPlayer.Looped = true 
-MusicPlayer.Parent = workspace.CurrentCamera
-
-local function PanicDisableCheats(reason)
-	GlobalState.IsFlying = false; GlobalState.IsNoclipping = false; GlobalState.IsInfJump = false; GlobalState.IsAutoAttack = false
-	GlobalState.IsAutoRun = false; GlobalState.IsAutoJump = false; GlobalState.IsLockHealth = false; GlobalState.IsMagnet = false
-	GlobalState.IsAutoAim = false; GlobalState.IsNoFall = false; GlobalState.IsKillAura = false; GlobalState.IsGodMode = false; GlobalState.IsHitboxExpand = false
-	GlobalState.IsAutoPrompt = false; GlobalState.IsGhostTrail = false; GlobalState.IsDisco = false
-	
-	if GlobalState.AutoAttackConn then task.cancel(GlobalState.AutoAttackConn); GlobalState.AutoAttackConn = nil end
-	if GlobalState.AutoRunConn then task.cancel(GlobalState.AutoRunConn); GlobalState.AutoRunConn = nil end
-	if GlobalState.AutoJumpConn then task.cancel(GlobalState.AutoJumpConn); GlobalState.AutoJumpConn = nil end
-	if GlobalState.LockHealthConn then task.cancel(GlobalState.LockHealthConn); GlobalState.LockHealthConn = nil end
-	if GlobalState.MagnetConn then task.cancel(GlobalState.MagnetConn); GlobalState.MagnetConn = nil end
-	if GlobalState.KillAuraConn then task.cancel(GlobalState.KillAuraConn); GlobalState.KillAuraConn = nil end
-	if GlobalState.GodModeConn then task.cancel(GlobalState.GodModeConn); GlobalState.GodModeConn = nil end
-	if GlobalState.AutoPromptConn then task.cancel(GlobalState.AutoPromptConn); GlobalState.AutoPromptConn = nil end
-	
-	if GlobalState.AutoAimConn then GlobalState.AutoAimConn:Disconnect(); GlobalState.AutoAimConn = nil end
-	if GlobalState.NoFallConn then GlobalState.NoFallConn:Disconnect(); GlobalState.NoFallConn = nil end
-	if GlobalState.HitboxConn then GlobalState.HitboxConn:Disconnect(); GlobalState.HitboxConn = nil end
-	if GlobalState.GhostTrailConn then GlobalState.GhostTrailConn:Destroy(); GlobalState.GhostTrailConn = nil end
-	if GlobalState.DiscoBall then GlobalState.DiscoBall:Destroy(); GlobalState.DiscoBall = nil end
-	
-	local char = player.Character
-	if char then
-		local hum = char:FindFirstChild("Humanoid"); local hrp = char:FindFirstChild("HumanoidRootPart")
-		if hum then GlobalState.TargetWalkSpeed = 16; GlobalState.TargetJumpPower = 50; hum.WalkSpeed = 16; hum.UseJumpPower = true; hum.JumpPower = 50; hum.PlatformStand = false end
-		if hrp then
-			if GlobalState.FlyBV then GlobalState.FlyBV:Destroy() GlobalState.FlyBV = nil end
-			for _, v in pairs(char:GetDescendants()) do if v:IsA("BasePart") then v.CanCollide = true end end
-		end
-		if GlobalState.FlyConn then GlobalState.FlyConn:Disconnect() GlobalState.FlyConn = nil end
-		if GlobalState.NoclipConn then GlobalState.NoclipConn:Disconnect() GlobalState.NoclipConn = nil end
-		if GlobalState.InfJumpConn then GlobalState.InfJumpConn:Disconnect() GlobalState.InfJumpConn = nil end
-	end
-	GlobalState.AntiCheatWarning:Fire(reason)
+-- =====================================================================
+--  Util
+-- =====================================================================
+function U.notify(title, text, dur)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title    = tostring(title),
+            Text     = tostring(text),
+            Duration = tonumber(dur) or 3,
+        })
+    end)
 end
 
--- ==================== 顶层 UI ====================
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "DynamicIslandMobilePro"
-screenGui.ResetOnSpawn = false
-screenGui.IgnoreGuiInset = true
-screenGui.DisplayOrder = 999999 
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = playerGui
+function U.char()
+    return LocalPlayer.Character
+end
 
-local uiVisible = true
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Enum.KeyCode.H then
-		uiVisible = not uiVisible; screenGui.Enabled = uiVisible
-	end
+function U.hum()
+    local c = LocalPlayer.Character
+    if not c then
+        return nil
+    end
+    return c:FindFirstChildOfClass("Humanoid")
+end
+
+function U.root()
+    local c = LocalPlayer.Character
+    if not c then
+        return nil
+    end
+    return c:FindFirstChild("HumanoidRootPart")
+end
+
+function U.alive()
+    local h = U.hum()
+    local r = U.root()
+    if not h or not r then
+        return false
+    end
+    return h.Health > 0
+end
+
+function U.dist(a, b)
+    if not a or not b then
+        return math.huge
+    end
+    return (a - b).Magnitude
+end
+
+function U.players()
+    local out = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local c = p.Character
+            local hrp = c and c:FindFirstChild("HumanoidRootPart")
+            local h = c and c:FindFirstChildOfClass("Humanoid")
+            if hrp and h and h.Health > 0 then
+                out[#out + 1] = { player = p, hrp = hrp, hum = h, char = c }
+            end
+        end
+    end
+    return out
+end
+
+function U.nearest(maxDist)
+    local r = U.root()
+    if not r then
+        return nil, math.huge
+    end
+    local best, bd = nil, maxDist or math.huge
+    for _, info in ipairs(U.players()) do
+        local d = U.dist(r.Position, info.hrp.Position)
+        if d < bd then
+            best, bd = info, d
+        end
+    end
+    return best, bd
+end
+
+function U.tp(target)
+    local r = U.root()
+    if not r then
+        return false
+    end
+    if typeof(target) == "CFrame" then
+        r.CFrame = target
+    elseif typeof(target) == "Vector3" then
+        r.CFrame = CFrame.new(target + Vector3.new(0, 3, 0))
+    elseif typeof(target) == "Instance" and target:IsA("BasePart") then
+        r.CFrame = CFrame.new(target.Position + Vector3.new(0, 3, 0))
+    else
+        return false
+    end
+    pcall(function()
+        r.AssemblyLinearVelocity = Vector3.zero
+    end)
+    return true
+end
+
+function U.mk(class, props, parent)
+    local o = Instance.new(class)
+    if props then
+        for k, v in pairs(props) do
+            o[k] = v
+        end
+    end
+    if parent then
+        o.Parent = parent
+    end
+    return o
+end
+
+function U.mount(name)
+    local sg = U.mk("ScreenGui", {
+        Name = name,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Global,
+    })
+    if CoreGui then
+        local ok = pcall(function()
+            sg.Parent = CoreGui
+        end)
+        if ok and sg.Parent == CoreGui then
+            return sg, "CoreGui"
+        end
+    end
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        local ok = pcall(function()
+            sg.Parent = pg
+        end)
+        if ok and sg.Parent == pg then
+            return sg, "PlayerGui"
+        end
+    end
+    local ok = pcall(function()
+        sg.Parent = Workspace
+    end)
+    if ok and sg.Parent then
+        return sg, "Workspace"
+    end
+    return nil, "none"
+end
+
+-- ===== 02_registry.lua =====
+-- =====================================================================
+--  Registry + Scheduler
+-- =====================================================================
+
+local backups = {}
+U.backups = backups
+
+-- =====================================================================
+--  可调设置: 功能读这里, 不要自己写死数字
+--  YGF.setOpt(key, value) / YGF.getOpt(key663071, default)
+-- =====================================================================
+local OPTS = {
+    speedValue   = 60,
+    jumpValue    = 120,
+    flySpeed     = 55,
+    espMaxDist   = 900,
+    espBoxOn     = true,
+    espHlOn      = true,
+    clickTP      = false,
+    guiKey       = Enum.KeyCode.RightControl,
+}
+
+YGF.OPTS = OPTS
+
+function YGF.getOpt(key, default)
+    local v = OPTS[key]
+    if v == nil then
+        return default
+    end
+    return v
+end
+
+function YGF.setOpt(key, value)
+    if OPTS[key] == nil and value == nil then
+        return false
+    end
+    OPTS[key] = value
+    if YGF.Hooks and YGF.Hooks.onOptChanged then
+        pcall(YGF.Hooks.onOptChanged, key, value)
+    end
+    if YGF.saveDebounced then
+        pcall(YGF.saveDebounced, 1)
+    end
+    return true
+end
+
+-- =====================================================================
+--  统一回收: 断开连接 / 销毁对象 / 归还图元池 / 还原被改属性
+--  功能在 cleanup 里调这一个就够, 避免漏项
+-- =====================================================================
+function U.sweep(inst, backupTargets)
+    if type(inst) ~= "table" then
+        return
+    end
+
+    if type(inst.conns) == "table" then
+        for _, c in ipairs(inst.conns) do
+            if c then
+                pcall(function()
+                    c:Disconnect()
+                end)
+            end
+        end
+        inst.conns = {}
+    end
+
+    if type(inst.parts) == "table" then
+        for _, o in ipairs(inst.parts) do
+            if o then
+                pcall(function()
+                    o:Destroy()
+                end)
+            end
+        end
+        inst.parts = {}
+    end
+
+    -- 图元池: 延迟查找 HUD, 因为 02_registry 先于 11b_hud 加载
+    if inst.pool then
+        local hud = YGF.HUD
+        if hud and type(inst.pool.purge) == "function" then
+            pcall(inst.pool.purge, inst.pool)
+        end
+    end
+
+    if type(backupTargets) == "table" then
+        for _, target in ipairs(backupTargets) do
+            pcall(U.restore, target)
+        end
+    end
+end
+
+
+
+function U.patch(inst, prop, value)
+    if not inst or prop == nil then
+        return false
+    end
+    local key = tostring(inst)
+    if backups[key] == nil then
+        backups[key] = {}
+    end
+    if backups[key][prop] == nil then
+        local ok, old = pcall(function()
+            return inst[prop]
+        end)
+        if ok then
+            backups[key][prop] = old
+        end
+    end
+    return pcall(function()
+        inst[prop] = value
+    end)
+end
+
+function U.restore(inst)
+    local key = tostring(inst)
+    local t = backups[key]
+    if not t then
+        return
+    end
+    for prop, old in pairs(t) do
+        pcall(function()
+            inst[prop] = old
+        end)
+    end
+    backups[key] = nil
+end
+
+local function clearFeature(f)
+    local inst = f.inst
+    f.inst = nil
+    if type(inst) ~= "table" then
+        return
+    end
+    if type(inst.cleanup) == "function" then
+        pcall(inst.cleanup)
+    end
+    if type(inst.conns) == "table" then
+        for _, c in ipairs(inst.conns) do
+            if c then
+                pcall(function()
+                    c:Disconnect()
+                end)
+            end
+        end
+    end
+    if type(inst.parts) == "table" then
+        for _, o in ipairs(inst.parts) do
+            if o then
+                pcall(function()
+                    o:Destroy()
+                end)
+            end
+        end
+    end
+end
+
+function YGF.register(id, name, factory, defaults, opts)
+    if STATE.byId[id] then
+        warn("[YGF] duplicate id: " .. tostring(id))
+        return STATE.byId[id]
+    end
+    opts = opts or {}
+    local cfg = {}
+    if type(defaults) == "table" then
+        for k, v in pairs(defaults) do
+            cfg[k] = v
+        end
+    end
+    local f = {
+        id       = id,
+        name     = name,
+        cat      = opts.cat or "Misc",
+        hz       = tonumber(opts.hz) or nil,
+        factory  = factory,
+        cfg      = cfg,
+        inst     = nil,
+        enabled  = false,
+        err      = nil,
+        errCount = 0,
+        acc      = 0,
+        row      = nil,
+        layoutOrder = tonumber(opts.order) or (#STATE.order + 1),
+    }
+    STATE.byId[id] = f
+    table.insert(STATE.order, id)
+    return f
+end
+
+function YGF.toggle(id, on)
+    local f = STATE.byId[id]
+    if not f then
+        return false
+    end
+    if on == nil then
+        on = not f.enabled
+    end
+    if on == f.enabled then
+        return f.enabled
+    end
+
+    if on then
+        local ok, res = pcall(f.factory)
+        if not ok then
+            f.err = tostring(res)
+            f.errCount = f.errCount + 1
+            U.notify(f.name, "enable failed: " .. tostring(res), 5)
+            return false
+        end
+        if res == nil then
+            U.notify(f.name, "not available here", 4)
+            return false
+        end
+
+        f.inst = res
+        f.err = nil
+
+        if type(res) == "table" and type(res.setup) == "function" then
+            local ok2, e2 = pcall(res.setup)
+            if not ok2 then
+                clearFeature(f)
+                f.err = tostring(e2)
+                f.errCount = f.errCount + 1
+                U.notify(f.name, "setup failed: " .. tostring(e2), 5)
+                return false
+            end
+        end
+
+        f.enabled = true
+    else
+        f.enabled = false
+        clearFeature(f)
+    end
+
+    if YGF.Hooks.onStateChanged then
+        pcall(YGF.Hooks.onStateChanged, id)
+    end
+    if YGF.log then
+        pcall(YGF.log, tostring(id) .. " -> " .. (f.enabled and "ON" or "OFF"))
+    end
+    return f.enabled
+end
+
+function YGF.setState(id, on)
+    YGF.toggle(id, on)
+    pcall(YGF.saveDebounced, 1)
+end
+
+STATE.conn = RunService.Heartbeat:Connect(function(dt)
+    if not STATE.running then
+        return
+    end
+    local t0 = os.clock()
+    for _, fid in ipairs(STATE.order) do
+        local f = STATE.byId[fid]
+        if f and f.enabled and f.inst and type(f.inst.loop) == "function" then
+            local doRun = true
+            local stepDt = dt
+            if f.hz and f.hz > 0 then
+                f.acc = f.acc + dt
+                local iv = 1 / f.hz
+                if f.acc < iv then
+                    doRun = false
+                else
+                    stepDt = f.acc
+                    f.acc = 0
+                end
+            end
+            if doRun then
+                local ok, err = pcall(f.inst.loop, stepDt)
+                if not ok then
+                    f.err = tostring(err)
+                    f.errCount = f.errCount + 1
+                    f.enabled = false
+                    U.notify(f.name, "runtime error, disabled", 6)
+                    pcall(function()
+                        clearFeature(f)
+                    end)
+                    if YGF.Hooks.onStateChanged then
+                        pcall(YGF.Hooks.onStateChanged, fid)
+                    end
+                end
+            end
+        end
+    end
+    STATE.frameMs = (os.clock() - t0) * 1000
 end)
 
--- ==================== 1. 灵动岛本体 (九宫格展开) ====================
-local island = Instance.new("TextButton")
-island.AnchorPoint = Vector2.new(0.5, 0) 
-island.Position = UDim2.new(0.5, 0, 0, 15) 
-island.Size = UDim2.fromOffset(140, 36) 
-island.BackgroundColor3 = THEME.BgDark
-island.Text = ""; island.AutoButtonColor = false; island.ZIndex = 10
-island.Parent = screenGui
+-- ===== 02b_theme.lua =====
+-- =====================================================================
+--  Theme -- 全局配色与度量, 所有界面元素从这里取值
+--  改一处, 全套生效
+-- =====================================================================
+local T = {}
 
-local islandGrad = Instance.new("UIGradient"); islandGrad.Color = THEME.AccentGrad; islandGrad.Parent = island
+-- 层级: group (最深) < panel < card < hover < accent
+T.group      = Color3.fromRGB(13, 14, 18)
+T.panel      = Color3.fromRGB(18, 19, 24)
+T.card       = Color3.fromRGB(25, 26, 33)
+T.cardHover  = Color3.fromRGB(33, 35, 44)
+T.cardOn     = Color3.fromRGB(30, 48, 38)
+T.stroke     = Color3.fromRGB(41, 43, 54)
+
+-- 强调色: 青绿, 比原来的灰绿更亮眼
+T.accent     = Color3.fromRGB(64, 224, 160)
+T.accentDim  = Color3.fromRGB(38, 128, 94)
+T.accentBg   = Color3.fromRGB(28, 72, 56)
+T.accentText = Color3.fromRGB(232, 255, 246)
+
+-- 文字
+T.text       = Color3.fromRGB(226, 228, 236)
+T.textDim    = Color3.fromRGB(148, 152, 166)
+T.textFaint  = Color3.fromRGB(96, 100, 114)
+
+-- 危险
+T.danger     = Color3.fromRGB(200, 74, 74)
+T.dangerText = Color3.fromRGB(255, 236, 236)
+
+-- 度量
+T.radius     = 7
+T.radiusSm   = 5
+T.radiusXs   = 4
+T.pad        = 10
+T.rowH       = 30
+T.rowHov     = 0.13
+T.tabW       = 108
+T.tabH       = 32
+
+YGF.T = T
+
+-- ===== 03_gui.lua =====
+-- =====================================================================
+--  GUI
+-- =====================================================================
+local T = YGF.T
+
+local MAIN_W = 520
+local MAIN_H = 360
+local ROW_H  = 28
+local TAB_W  = 108
+local TAB_H  = 32
+
+local guiRoot, mountWhere = U.mount("YG_Universal")
+YGF.GUI.root     = guiRoot
+YGF.GUI.mount    = mountWhere
+
+if not guiRoot then
+    U.notify("YG Universal", "cannot mount gui", 5)
+    return YGF
+end
+
+local main = U.mk("Frame", {
+    Name             = "Main",
+    Size             = UDim2.new(0, MAIN_W, 0, MAIN_H),
+    Position         = UDim2.new(0, 60, 0, 60),
+    BackgroundColor3 = T.panel,
+    BorderSizePixel  = 0,
+}, guiRoot)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radius) }, main)
+U.mk("UIStroke", { Thickness = 1, Color = T.stroke }, main)
+
+YGF.GUI.main = main
+
+local titleBar = U.mk("Frame", {
+    Name             = "TitleBar",
+    Size             = UDim2.new(1, 0, 0, 32),
+    BackgroundColor3 = T.card,
+    BorderSizePixel  = 0,
+}, main)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radius) }, titleBar)
+
+local title = U.mk("TextLabel", {
+    Size             = UDim2.new(1, -100, 1, 0),
+    Position         = UDim2.new(0, 12, 0, 0),
+    BackgroundTransparency = 1,
+    Text             = "YG Universal",
+    TextColor3       = T.text,
+    TextXAlignment   = Enum.TextXAlignment.Left,
+    Font             = Enum.Font.GothamBold,
+    TextSize         = 14,
+}, titleBar)
+
+local closeBtn = U.mk("TextButton", {
+    Size             = UDim2.new(0, 24, 0, 24),
+    Position         = UDim2.new(1, -30, 0, 4),
+    BackgroundColor3 = T.cardHover,
+    BorderSizePixel  = 0,
+    Text             = "X",
+    TextColor3       = T.textDim,
+    Font             = Enum.Font.GothamBold,
+    TextSize         = 12,
+    AutoButtonColor  = false,
+}, titleBar)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, closeBtn)
+
+local minBtn = U.mk("TextButton", {
+    Size             = UDim2.new(0, 24, 0, 24),
+    Position         = UDim2.new(1, -60, 0, 4),
+    BackgroundColor3 = T.cardHover,
+    BorderSizePixel  = 0,
+    Text             = "-",
+    TextColor3       = T.textDim,
+    Font             = Enum.Font.GothamBold,
+    TextSize         = 14,
+    AutoButtonColor  = false,
+}, titleBar)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, minBtn)
+
+YGF.GUI.minBtn = minBtn
+YGF.GUI.minimized = false
+
+local body = U.mk("Frame", {
+    Name             = "Body",
+    Size             = UDim2.new(1, 0, 1, -32),
+    Position         = UDim2.new(0, 0, 0, 32),
+    BackgroundTransparency = 1,
+    ClipsDescendants = true,
+}, main)
+YGF.GUI.body = body
+
+-- ---------------------------------------------------------------------
+-- 左侧分类栏
+-- ---------------------------------------------------------------------
+local tabBar = U.mk("Frame", {
+    Name             = "TabBar",
+    Size             = UDim2.new(0, TAB_W, 1, 0),
+    Position         = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = T.group,
+    BorderSizePixel  = 0,
+}, body)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radius) }, tabBar)
+
+local tabList = U.mk("Frame", {
+    Name             = "TabList",
+    Size             = UDim2.new(1, -8, 1, -8),
+    Position         = UDim2.new(0, 4, 0, 4),
+    BackgroundTransparency = 1,
+}, tabBar)
+
+local tabLayout = U.mk("UIListLayout", {
+    Padding    = UDim.new(0, 4),
+    SortOrder  = Enum.SortOrder.LayoutOrder,
+}, tabList)
+
+local pageHolder = U.mk("Frame", {
+    Name             = "PageHolder",
+    Size             = UDim2.new(1, -TAB_W - 12, 1, 0),
+    Position         = UDim2.new(0, TAB_W + 12, 0, 0),
+    BackgroundTransparency = 1,
+    ClipsDescendants = true,
+}, body)
+
+YGF.GUI.tabBar     = tabBar
+YGF.GUI.tabList    = tabList
+YGF.GUI.tabLayout  = tabLayout
+YGF.GUI.pageHolder = pageHolder
+YGF.GUI.tabs       = {}
+YGF.GUI.pages      = {}
+YGF.GUI.activeTab  = nil
+
+local TAB_ORDER = { "Player", "Character", "Visual", "World", "Misc", "Debug", "Settings" }
+
+local function tabRank(name)
+    for i, v in ipairs(TAB_ORDER) do
+        if v == name then
+            return i
+        end
+    end
+    return 99
+end
+
+local function styleTab(btn, active)
+    local tween = Tween:Create(btn, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {
+        BackgroundColor3 = active and T.accentBg or T.card,
+        TextColor3 = active and T.accentText or T.textDim,
+    })
+    tween:Play()
+end
+
+function YGF.selectTab(name)
+    if not YGF.GUI.pages[name] then
+        return false
+    end
+    YGF.GUI.activeTab = name
+    for k, page in pairs(YGF.GUI.pages) do
+        page.Visible = (k == name)
+    end
+    for k, btn in pairs(YGF.GUI.tabs) do
+        styleTab(btn, k == name)
+    end
+    return true
+end
+
+function YGF.ensureTab(name)
+    if YGF.GUI.tabs[name] then
+        return YGF.GUI.tabs[name], YGF.GUI.pages[name]
+    end
+
+    local orderIdx = tabRank(name)
+    if orderIdx >= 99 then
+        YGF.GUI.extraCount = (YGF.GUI.extraCount or 0) + 1
+        orderIdx = 90 + YGF.GUI.extraCount
+    end
+
+    local btn = U.mk("TextButton", {
+        Name             = "Tab_" .. name,
+        Size             = UDim2.new(1, 0, 0, TAB_H),
+        BackgroundColor3 = T.card,
+        BorderSizePixel  = 0,
+        Text             = name,
+        TextColor3       = T.textDim,
+        Font             = Enum.Font.GothamBold,
+        TextSize         = 12,
+        AutoButtonColor  = false,
+        LayoutOrder      = orderIdx,
+    }, tabList)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusSm) }, btn)
+
+    local page = U.mk("ScrollingFrame", {
+        Name             = "Page_" .. name,
+        Size             = UDim2.new(1, 0, 1, -34),
+        Position         = UDim2.new(0, 0, 0, 34),
+        BackgroundTransparency = 1,
+        BorderSizePixel  = 0,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = T.stroke,
+        CanvasSize       = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        Visible          = false,
+    }, pageHolder)
+
+    U.mk("UIListLayout", {
+        Padding    = UDim.new(0, 6),
+        SortOrder  = Enum.SortOrder.LayoutOrder,
+    }, page)
+
+    btn.MouseButton1Click:Connect(function()
+        YGF.selectTab(name)
+    end)
+
+    YGF.GUI.tabs[name] = btn
+    YGF.GUI.pages[name] = page
+    return btn, page
+end
+
+local searchBox = U.mk("TextBox", {
+    Name             = "SearchBox",
+    Size             = UDim2.new(1, 0, 0, 28),
+    Position         = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = T.group,
+    BorderSizePixel  = 0,
+    Text             = "",
+    PlaceholderText  = "Search...",
+    TextColor3       = T.text,
+    PlaceholderColor3 = T.textFaint,
+    Font             = Enum.Font.Gotham,
+    TextSize         = 13,
+    ClearTextOnFocus = false,
+    ZIndex           = 4,
+}, pageHolder)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusSm) }, searchBox)
+U.mk("UIStroke", { Thickness = 1, Color = T.stroke }, searchBox)
+U.mk("UIPadding", {
+    PaddingLeft  = UDim.new(0, 8),
+    PaddingRight = UDim.new(0, 8),
+}, searchBox)
+
+YGF.GUI.searchBox = searchBox
+
+-- ===== 04_list.lua =====
+local ROW_BG   = T.card
+local ROW_HOVER= T.cardHover
+local ON_BG    = T.accentDim
+local OFF_BG   = T.cardHover
+local ON_TXT   = T.accentText
+local OFF_TXT  = T.textDim
+
+function YGF.refreshRow(id)
+    local f = STATE.byId[id]
+    if not f or not f.row or not f.row.btn then
+        return
+    end
+    local target = OFF_BG
+    local targetTxt = OFF_TXT
+    local label = "OFF"
+    if f.enabled then
+        target = ON_BG
+        targetTxt = ON_TXT
+        label = "ON"
+    end
+    pcall(function()
+        f.row.btn.Text = label
+        local tw = Tween:Create(f.row.btn, TweenInfo.new(0.12, Enum.EasingStyle.Quad), {
+            BackgroundColor3 = target,
+            TextColor3 = targetTxt,
+        })
+        tw:Play()
+    end)
+end
+
+local function makeRow(id)
+    local f = STATE.byId[id]
+    if not f or f.row then
+        return
+    end
+
+    local page = YGF.GUI.pages[f.cat]
+    if not page then
+        page = YGF.ensureTab(f.cat)
+    end
+    if not page then
+        return
+    end
+
+    local row = U.mk("Frame", {
+        Size             = UDim2.new(1, 0, 0, ROW_H),
+        BackgroundColor3 = ROW_BG,
+        BorderSizePixel  = 0,
+        LayoutOrder      = f.layoutOrder,
+    }, page)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, 5) }, row)
+
+    local lbl = U.mk("TextLabel", {
+        Size             = UDim2.new(1, -92, 1, 0),
+        Position         = UDim2.new(0, 10, 0, 0),
+        BackgroundTransparency = 1,
+        Text             = tostring(f.name),
+        TextColor3       = T.text,
+        TextXAlignment   = Enum.TextXAlignment.Left,
+        Font             = Enum.Font.Gotham,
+        TextSize         = 13,
+    }, row)
+
+    local btn = U.mk("TextButton", {
+        Size             = UDim2.new(0, 72, 0, ROW_H - 8),
+        Position         = UDim2.new(1, -80, 0, 4),
+        BackgroundColor3 = OFF_BG,
+        BorderSizePixel  = 0,
+        Text             = "OFF",
+        TextColor3       = T.textDim,
+        Font             = Enum.Font.GothamBold,
+        TextSize         = 12,
+        AutoButtonColor  = false,
+    }, row)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, 4) }, btn)
+
+    f.row = { frame = row, label = lbl, btn = btn }
+
+    -- 出现动效: 从左侧微微滑入 + 淡入
+    pcall(function()
+        local startPos = row.Position
+        row.BackgroundTransparency = 1
+        row.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset - 10, startPos.Y.Scale, startPos.Y.Offset)
+        local t1 = Tween:Create(row, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundTransparency = 0,
+            Position = startPos,
+        })
+        t1:Play()
+    end)
+
+
+    btn.MouseButton1Click:Connect(function()
+        YGF.toggle(id)
+        YGF.saveDebounced(1)
+    end)
+
+    YGF.refreshRow(id)
+    return row
+end
+
+function YGF.buildAll()
+    -- 先按注册顺序收集分类, 保证 Tab 顺序稳定
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f and not YGF.GUI.tabs[f.cat] then
+            pcall(YGF.ensureTab, f.cat)
+        end
+    end
+
+    for _, id in ipairs(STATE.order) do
+        if STATE.byId[id] and not STATE.byId[id].row then
+            pcall(makeRow, id)
+        end
+    end
+
+    if YGF.GUI.activeTab then
+        pcall(YGF.selectTab, YGF.GUI.activeTab)
+    else
+        local first = STATE.order[1] and STATE.byId[STATE.order[1]]
+        if first then
+            pcall(YGF.selectTab, first.cat)
+        end
+    end
+end
+
+YGF.Hooks.onStateChanged = function(id)
+    pcall(YGF.refreshRow, id)
+end
+
+YGF.Hooks.onRefreshGui = function()
+    for _, id in ipairs(STATE.order) do
+        pcall(YGF.refreshRow, id)
+    end
+end
+
+-- 搜索: 跨所有分类过滤, 命中哪类就把 Tab 高亮, 全无敌则隐藏 Tab
+function YGF.filterRows(text)
+    text = string.lower(tostring(text or ""))
+    local searching = #text > 0
+    local perTab = {}
+    local firstHit = nil
+
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f and f.row then
+            local nm = string.lower(tostring(f.name))
+            local ok = (not searching) or string.find(nm, text, 1, true) ~= nil
+            f.row.frame.Visible = ok
+            local cat = f.cat
+            perTab[cat] = perTab[cat] or 0
+            if ok then
+                perTab[cat] = perTab[cat] + 1
+                if not firstHit then
+                    firstHit = cat
+                end
+            end
+        end
+    end
+
+    for name, btn in pairs(YGF.GUI.tabs) do
+        btn.Visible = (not searching) or ((perTab[name] or 0) > 0)
+        btn.Text = name
+    end
+
+    if searching and firstHit then
+        pcall(YGF.selectTab, firstHit)
+    elseif searching and not firstHit then
+        -- 什么都没搜到: 保持当前页, 但清空可见行
+    end
+end
+
+-- ===== 06_config.lua =====
+-- =====================================================================
+--  Config save / load
+-- =====================================================================
+local CFG_ATTR = "YGF_cfg"
+local saveToken = 0
+
+function YGF.snapshot()
+    local blob = { enabled = {}, cfg = {}, gui = {} }
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f then
+            if f.enabled then
+                blob.enabled[id] = true
+            end
+            local c = {}
+            for k, v in pairs(f.cfg) do
+                local t = type(v)
+                if t == "number" or t == "string" or t == "boolean" then
+                    c[k] = v
+                end
+            end
+            blob.cfg[id] = c
+        end
+    end
+    local p = main.Position
+    blob.gui.x  = p.X.Scale
+    blob.gui.xo = p.X.Offset
+    blob.gui.y  = p.Y.Scale
+    blob.gui.yo = p.Y.Offset
+
+    -- 可调设置项: 只存数字和布尔
+    blob.opts = {}
+    if YGF.OPTS then
+        for k, v in pairs(YGF.OPTS) do
+            local t = type(v)
+            if t == "number" or t == "boolean" then
+                blob.opts[k] = v
+            end
+        end
+    end
+    return blob
+end
+
+function YGF.save()
+    pcall(function()
+        local raw = HttpService:JSONEncode(YGF.snapshot())
+        LocalPlayer:SetAttribute(CFG_ATTR, raw)
+    end)
+end
+
+function YGF.saveDebounced(delay)
+    saveToken = saveToken + 1
+    local my = saveToken
+    task.delay(delay or 1, function()
+        if my ~= saveToken then
+            return
+        end
+        YGF.save()
+    end)
+end
+
+function YGF.load()
+    local raw
+    pcall(function()
+        raw = LocalPlayer:GetAttribute(CFG_ATTR)
+    end)
+    if type(raw) ~= "string" or #raw == 0 then
+        return false
+    end
+
+    local ok, blob = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not ok or type(blob) ~= "table" then
+        return false
+    end
+
+    if type(blob.cfg) == "table" then
+        for id, c in pairs(blob.cfg) do
+            local f = STATE.byId[id]
+            if f and type(c) == "table" then
+                for k, v in pairs(c) do
+                    f.cfg[k] = v
+                end
+            end
+        end
+    end
+
+    if type(blob.gui) == "table" then
+        pcall(function()
+            main.Position = UDim2.new(
+                tonumber(blob.gui.x) or 0,
+                tonumber(blob.gui.xo) or 60,
+                tonumber(blob.gui.y) or 0,
+                tonumber(blob.gui.yo) or 60
+            )
+        end)
+    end
+
+    if type(blob.enabled) == "table" then
+        for id, on in pairs(blob.enabled) do
+            if on == true and STATE.byId[id] then
+                pcall(YGF.toggle, id, true)
+            end
+        end
+    end
+
+    -- 恢复可调设置 (滑条对应的数值)
+    if type(blob.opts) == "table" and YGF.OPTS then
+        for k, v in pairs(blob.opts) do
+            local t = type(v)
+            if t == "number" or t == "boolean" then
+                YGF.OPTS[k] = v
+            end
+        end
+    end
+
+    -- 数值恢复后把滑条外观刷成一致
+    if YGF.syncSliders then
+        pcall(YGF.syncSliders)
+    end
+
+    return true
+end
+
+-- 首次加载: 脚本注入时角色通常已经存在, CharacterAdded 不会再触发
+-- 所以这里必须主动加载一次, 而且要在功能注册完毕(buildAll)之后
+local firstLoadDone = false
+
+function YGF.loadOnce()
+    if firstLoadDone then
+        return
+    end
+    firstLoadDone = true
+    pcall(YGF.load)
+end
+
+-- 之后每次重生只恢复"已启用"的功能, 不覆盖用户当前手动设置
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(2)
+    pcall(YGF.load)
+end)
+
+-- ===== 05_drag.lua =====
+-- =====================================================================
+--  Drag
+-- =====================================================================
+local dragState = nil
+
+local function stopDrag()
+    if not dragState then
+        return
+    end
+    if dragState.moveConn then
+        pcall(function()
+            dragState.moveConn:Disconnect()
+        end)
+    end
+    if dragState.endConn then
+        pcall(function()
+            dragState.endConn:Disconnect()
+        end)
+    end
+    dragState = nil
+end
+
+local function startDrag(input)
+    stopDrag()
+    dragState = {
+        mouseStart = input.Position,
+        guiStart   = main.Position,
+        moveConn   = nil,
+        endConn    = nil,
+    }
+
+    dragState.moveConn = UIS.InputChanged:Connect(function(inp)
+        local st = dragState
+        if not st then
+            return
+        end
+        if inp.UserInputType == Enum.UserInputType.MouseMovement
+            or inp.UserInputType == Enum.UserInputType.Touch then
+            local delta = inp.Position - st.mouseStart
+            local vp = Camera and Camera.ViewportSize
+            if not vp or vp.X <= 0 or vp.Y <= 0 then
+                vp = Vector2.new(1280, 720)
+            end
+            local w = main.AbsoluteSize.X
+            local titleH = 32
+            local keep = 90
+
+            local minX = -w + keep
+            local maxX = vp.X - keep
+            local minY = 0
+            local maxY = vp.Y - titleH
+
+            local nx = st.guiStart.X.Offset + delta.X
+            local ny = st.guiStart.Y.Offset + delta.Y
+
+            if nx < minX then
+                nx = minX
+            elseif nx > maxX then
+                nx = maxX
+            end
+            if ny < minY then
+                ny = minY
+            elseif ny > maxY then
+                ny = maxY
+            end
+
+            main.Position = UDim2.new(
+                st.guiStart.X.Scale,
+                nx,
+                st.guiStart.Y.Scale,
+                ny
+            )
+        end
+    end)
+
+    dragState.endConn = UIS.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1
+            or inp.UserInputType == Enum.UserInputType.Touch then
+            stopDrag()
+        end
+    end)
+end
+
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        startDrag(input)
+    end
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+    YGF.STATE.running = false
+    if STATE.conn then
+        pcall(function()
+            STATE.conn:Disconnect()
+        end)
+        STATE.conn = nil
+    end
+    if guiRoot then
+        pcall(function()
+            guiRoot:Destroy()
+        end)
+    end
+end)
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    pcall(YGF.filterRows, searchBox.Text)
+end)
+
+-- =====================================================================
+--  Search: 回车 / ESC 释放焦点, 否则键盘一直被输入框吃掉, WASD 走不动
+-- =====================================================================
+searchBox.FocusLost:Connect(function(enterPressed)
+    local txt = searchBox.Text
+    if enterPressed and txt ~= "" then
+        pcall(YGF.filterRows, txt)
+    end
+end)
+
+-- GUI 折叠时同步清掉搜索词, 免得展开后列表是空的还看不懂为什么
+
+-- =====================================================================
+--  Minimize
+-- =====================================================================
+local BAR_H = 32
+
+local function setMinimized(on)
+    YGF.GUI.minimized = on and true or false
+    pcall(function()
+        main.Size = on
+            and UDim2.new(0, MAIN_W, 0, BAR_H)
+            or UDim2.new(0, MAIN_W, 0, MAIN_H)
+        body.Visible = not on
+        minBtn.Text = on and "+" or "-"
+    end)
+end
+
+minBtn.MouseButton1Click:Connect(function()
+    setMinimized(not YGF.GUI.minimized)
+end)
+
+YGF.setMinimized = setMinimized
+
+-- ===== 07_features.lua =====
+--=====================================================================
+--  Features
+--=====================================================================
+
+-- Speed ---------------------------------------------------------------
+YGF.register("speed", "Speed", function()
+    local h = U.hum()
+    if not h then
+        return nil
+    end
+    local old = h.WalkSpeed
+    local function apply()
+        local hh = U.hum()
+        if hh then
+            hh.WalkSpeed = YGF.getOpt("speedValue", 60)
+        end
+    end
+    apply()
+    return {
+        loop = function()
+            local hh = U.hum()
+            if hh and hh.WalkSpeed ~= YGF.getOpt("speedValue", 60) then
+                hh.WalkSpeed = YGF.getOpt("speedValue", 60)
+            end
+        end,
+        cleanup = function()
+            local hh = U.hum()
+            if hh then
+                hh.WalkSpeed = old
+            end
+        end,
+    }
+end, nil, { cat = "Player", order = 1 })
+
+-- Jump ----------------------------------------------------------------
+YGF.register("jump", "JumpPower", function()
+    local h = U.hum()
+    if not h then
+        return nil
+    end
+    local wasUsePower = h.UseJumpPower
+    local oldPower = h.JumpPower
+    local oldHeight = h.JumpHeight
+    h.UseJumpPower = true
+    h.JumpPower = YGF.getOpt("jumpValue", 120)
+    return {
+        loop = function()
+            local hh = U.hum()
+            if not hh then
+                return
+            end
+            local want = YGF.getOpt("jumpValue", 120)
+            if hh.JumpPower ~= want then
+                hh.UseJumpPower = true
+                hh.JumpPower = want
+            end
+        end,
+        cleanup = function()
+            local hh = U.hum()
+            if not hh then
+                return
+            end
+            hh.UseJumpPower = wasUsePower
+            hh.JumpPower = oldPower
+            hh.JumpHeight = oldHeight
+        end,
+    }
+end, nil, { cat = "Player", order = 2 })
+
+-- Noclip --------------------------------------------------------------
+YGF.register("noclip", "Noclip", function()
+    local touched = {}
+    local conn = nil
+
+    local function sweep()
+        local c = U.char()
+        if not c then
+            return
+        end
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then
+                if p.CanCollide then
+                    touched[p] = true
+                    p.CanCollide = false
+                end
+            end
+        end
+    end
+
+    sweep()
+
+    conn = LocalPlayer.CharacterAdded:Connect(function()
+        task.wait(0.25)
+        sweep()
+    end)
+
+    return {
+        conns = { conn },
+        loop  = sweep,
+        cleanup = function()
+            if conn then
+                pcall(function()
+                    conn:Disconnect()
+                end)
+                conn = nil
+            end
+            for part, _ in pairs(touched) do
+                pcall(function()
+                    if part and part.Parent then
+                        part.CanCollide = true
+                    end
+                end)
+            end
+            touched = {}
+        end,
+    }
+end, nil, { cat = "Player", hz = 15, order = 3 })
+
+-- Anti AFK ------------------------------------------------------------
+YGF.register("antiafk", "Anti AFK", function()
+    local last = 0
+    local inst = { conns = {}, parts = {} }
+
+    local function onIdle()
+        local now = os.clock()
+        if now - last < 55 then
+            return
+        end
+        last = now
+        pcall(function()
+            local vu = game:GetService("VirtualUser")
+            vu:CaptureController()
+            vu:ClickButton2(Vector2.new())
+        end)
+    end
+
+    inst.setup = function()
+        local c = LocalPlayer.Idled:Connect(onIdle)
+        table.insert(inst.conns, c)
+    end
+
+    return inst
+end, nil, { cat = "Misc", order = 4 })
+
+-- Fly -----------------------------------------------------------------
+YGF.register("fly", "Fly", function()
+    local speed = 55
+    -- 每帧从设置读, 改设置立即生效
+    local bv, bg, camConn
+    local inst = { conns = {}, parts = {} }
+
+    local function dropBodies()
+        if bv and bv.Parent then
+            pcall(function()
+                bv:Destroy()
+            end)
+        end
+        if bg and bg.Parent then
+            pcall(function()
+                bg:Destroy()
+            end)
+        end
+        bv, bg = nil, nil
+    end
+
+    local function buildBodies()
+        local r = U.root()
+        if not r then
+            return false
+        end
+        if bv and bg and bv.Parent and bg.Parent then
+            return true
+        end
+        dropBodies()
+
+        bv = Instance.new("BodyVelocity")
+        bv.Name = "YGF_BV"
+        bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        bv.Velocity = Vector3.zero
+        bv.Parent = r
+
+        bg = Instance.new("BodyGyro")
+        bg.Name = "YGF_BG"
+        bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+        bg.P = 3000
+        bg.D = 500
+        bg.Parent = r
+
+        return true
+    end
+
+    inst.setup = function()
+        if not buildBodies() then
+            error("Fly: no HumanoidRootPart")
+        end
+
+        camConn = RunService.RenderStepped:Connect(function()
+            if not buildBodies() then
+                return
+            end
+
+            local c = Workspace.CurrentCamera
+            if not c then
+                return
+            end
+
+            local look  = c.CFrame.LookVector
+            local right = c.CFrame.RightVector
+            local up    = c.CFrame.UpVector
+
+            local v = Vector3.zero
+            if UIS:IsKeyDown(Enum.KeyCode.W) then
+                v = v + look
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then
+                v = v - look
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then
+                v = v - right
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then
+                v = v + right
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then
+                v = v + up
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+                v = v - up
+            end
+
+            if v.Magnitude > 0 then
+                v = v.Unit * YGF.getOpt("flySpeed", speed)
+            end
+
+            bv.Velocity = v
+            bg.CFrame = CFrame.new(Vector3.zero, look)
+        end)
+
+        table.insert(inst.conns, camConn)
+    end
+
+    inst.cleanup = function()
+        if camConn then
+            pcall(function()
+                camConn:Disconnect()
+            end)
+            camConn = nil
+        end
+        dropBodies()
+    end
+
+    return inst
+end, nil, { cat = "Player", order = 5 })
+
+-- ===== 07b_esp.lua =====
+-- ESP Highlight -------------------------------------------------------
+YGF.register("esp", "ESP", function()
+    local inst = { conns = {}, parts = {}, map = {}, sub = {} }
+
+    local function makeHL(plr)
+        local ch = plr.Character
+        if not ch then
+            return nil
+        end
+        local hl = Instance.new("Highlight")
+        hl.Name = "YGF_ESP"
+        hl.Adornee = ch
+        hl.FillColor = Color3.fromRGB(255, 60, 60)
+        hl.FillTransparency = 0.65
+        hl.OutlineColor = Color3.fromRGB(255, 0, 0)
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = ch
+        return hl
+    end
+
+    local function dropOne(plr)
+        local hl = inst.map[plr]
+        if hl then
+            pcall(function()
+                hl:Destroy()
+            end)
+        end
+        inst.map[plr] = nil
+        local c = inst.sub[plr]
+        if c then
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        inst.sub[plr] = nil
+    end
+
+    local function addOne(plr)
+        if plr == LocalPlayer then
+            return
+        end
+        if inst.map[plr] then
+            return
+        end
+        local hl = makeHL(plr)
+        if hl then
+            inst.map[plr] = hl
+            table.insert(inst.parts, hl)
+        end
+
+        if not inst.sub[plr] then
+            local conn
+            conn = plr.CharacterAdded:Connect(function()
+                if not inst.map[plr] and STATE.byId.esp and STATE.byId.esp.enabled then
+                    task.wait(0.3)
+                    addOne(plr)
+                end
+                if not STATE.byId.esp or not STATE.byId.esp.enabled then
+                    pcall(function()
+                        conn:Disconnect()
+                    end)
+                end
+            end)
+            inst.sub[plr] = conn
+        end
+    end
+
+    inst.setup = function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            pcall(addOne, p)
+        end
+
+        local connAdded = Players.PlayerAdded:Connect(function(p)
+            pcall(addOne, p)
+        end)
+        table.insert(inst.conns, connAdded)
+
+        local connRemoved = Players.PlayerRemoving:Connect(function(p)
+            pcall(dropOne, p)
+        end)
+        table.insert(inst.conns, connRemoved)
+    end
+
+    inst.cleanup = function()
+        for plr, _ in pairs(inst.map) do
+            pcall(dropOne, plr)
+        end
+        for plr, c in pairs(inst.sub) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        inst.map = {}
+        inst.sub = {}
+        inst.parts = {}
+    end
+
+    return inst
+end, nil, { cat = "Visual", order = 6 })
+
+-- ===== 08_esp_drawing.lua =====
+-- =====================================================================
+--  ESP (Drawing) -- 需要执行器提供 Drawing 库
+--  无 Drawing 时返回 nil, 由框架提示, 不会报错
+--  每个玩家一套固定对象, 每帧只更新属性, 不新建
+-- =====================================================================
+YGF.register("espdw", "ESP (Box)", function()
+    local Draw = rawget(_G, "Drawing") or Drawing
+    if type(Draw) ~= "table" or type(Draw.new) ~= "function" then
+        U.notify("ESP Box", "Drawing not available", 4)
+        return nil
+    end
+
+    local MAXD = 900
+    local function maxDist()
+        return YGF.getOpt("espMaxDist", MAXD)
+    end
+    local pool = {}
+    local inst = { conns = {}, parts = {}, pool = pool }
+
+    local function makeSet()
+        local set = {}
+        set.box = Draw.new("Square")
+        set.box.Thickness = 1
+        set.box.Filled = false
+        set.box.Color = Color3.fromRGB(255, 70, 70)
+        set.box.Transparency = 1
+        set.box.Visible = false
+
+        set.name = Draw.new("Text")
+        set.name.Size = 13
+        set.name.Center = true
+        set.name.Outline = true
+        set.name.Color = Color3.fromRGB(255, 255, 255)
+        set.name.Transparency = 1
+        set.name.Visible = false
+
+        set.dist = Draw.new("Text")
+        set.dist.Size = 12
+        set.dist.Center = true
+        set.dist.Outline = true
+        set.dist.Color = Color3.fromRGB(255, 200, 90)
+        set.dist.Transparency = 1
+        set.dist.Visible = false
+
+        return set
+    end
+
+    local function hideSet(set)
+        if not set then
+            return
+        end
+        pcall(function()
+            set.box.Visible = false
+        end)
+        pcall(function()
+            set.name.Visible = false
+        end)
+        pcall(function()
+            set.dist.Visible = false
+        end)
+    end
+
+    local function removeSet(set)
+        if not set then
+            return
+        end
+        for _, k in ipairs({ "box", "name", "dist" }) do
+            local o = set[k]
+            if o then
+                pcall(function()
+                    o:Remove()
+                end)
+            end
+            set[k] = nil
+        end
+    end
+
+    local function ensureSet(plr)
+        if plr == LocalPlayer then
+            return
+        end
+        if pool[plr] then
+            return
+        end
+        pool[plr] = makeSet()
+    end
+
+    local function dropSet(plr)
+        local set = pool[plr]
+        if set then
+            removeSet(set)
+            pool[plr] = nil
+        end
+    end
+
+    -- ---------------------------------------------------------------
+    inst.setup = function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            ensureSet(p)
+        end
+
+        table.insert(inst.conns, Players.PlayerAdded:Connect(function(p)
+            ensureSet(p)
+        end))
+
+        table.insert(inst.conns, Players.PlayerRemoving:Connect(function(p)
+            dropSet(p)
+        end))
+    end
+
+    inst.loop = function()
+        local myRoot = U.root()
+        if not myRoot then
+            return
+        end
+
+        local cam = Workspace.CurrentCamera
+        if not cam then
+            return
+        end
+
+        local myPos = myRoot.Position
+        local alive = {}
+
+        for _, info in ipairs(U.players()) do
+            local plr = info.player
+            local hrp = info.hrp
+            local ch = info.char
+
+            local dist = U.dist(myPos, hrp.Position)
+            if dist <= maxDist() then
+                alive[plr] = true
+                ensureSet(plr)
+                local set = pool[plr]
+
+                if set then
+                    local head = ch:FindFirstChild("Head")
+                    local topPos, botPos
+
+                    if head then
+                        topPos = head.Position + Vector3.new(0, head.Size.Y * 0.5, 0)
+                        botPos = hrp.Position - Vector3.new(0, hrp.Size.Y * 0.5, 0)
+                    else
+                        topPos = hrp.Position + Vector3.new(0, hrp.Size.Y * 0.5, 0)
+                        botPos = hrp.Position - Vector3.new(0, hrp.Size.Y * 0.5, 0)
+                    end
+
+                    local sTop, onTop = cam:WorldToViewportPoint(topPos)
+                    local sBot, onBot = cam:WorldToViewportPoint(botPos)
+
+                    if onTop and onBot then
+                        local height = sBot.Y - sTop.Y
+                        if height < 6 then
+                            height = 6
+                        end
+                        local width = height * 0.55
+
+                        local cx = (sTop.X + sBot.X) * 0.5
+                        local x = cx - width * 0.5
+                        local y = sTop.Y
+
+                        set.box.Position = Vector2.new(x, y)
+                        set.box.Size = Vector2.new(width, height)
+                        set.box.Visible = true
+
+                        set.name.Position = Vector2.new(cx, y - 16)
+                        set.name.Text = plr.Name
+                        set.name.Visible = true
+
+                        set.dist.Position = Vector2.new(cx, y + height + 10)
+                        set.dist.Text = tostring(math.floor(dist))
+                        set.dist.Visible = true
+                    else
+                        hideSet(set)
+                    end
+                end
+            end
+        end
+
+        for plr, set in pairs(pool) do
+            if not alive[plr] then
+                hideSet(set)
+            end
+        end
+    end
+
+    inst.cleanup = function()
+        for plr, set in pairs(pool) do
+            removeSet(set)
+            pool[plr] = nil
+        end
+        inst.pool = pool
+    end
+
+    return inst
+end, nil, { cat = "Visual", order = 7, hz = 30 })
+
+-- ===== 09_extras.lua =====
+-- =====================================================================
+--  Extras
+-- =====================================================================
+
+-- 1) 窗口复位: 拖歪了 / 缩小了 找不回来时, 按 RightCtrl 把窗口归位
+-- 2) 全开全关: 按 RightAlt
+local resetKey = Enum.KeyCode.RightControl
+local allKey   = Enum.KeyCode.RightAlt
+
+local function resetWindow()
+    pcall(function()
+        main.Size = UDim2.new(0, MAIN_W, 0, MAIN_H)
+        main.Position = UDim2.new(0, 60, 0, 60)
+        body.Visible = true
+        minBtn.Text = "-"
+        YGF.GUI.minimized = false
+    end)
+    U.notify("YG Universal", "Window Reset", 2)
+end
+
+local function toggleAll()
+    local total = 0
+    local on = 0
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f then
+            total = total + 1
+            if f.enabled then
+                on = on + 1
+            end
+        end
+    end
+
+    local target = not (on > 0 and on == total)
+    for _, id in ipairs(STATE.order) do
+        pcall(YGF.toggle, id, target)
+    end
+    pcall(YGF.saveDebounced, 1)
+    U.notify("YG Universal", target and "All Enabled" or "All Disabled", 2)
+end
+
+UIS.InputBegan:Connect(function(input, gpe)
+    if gpe then
+        return
+    end
+    if input.KeyCode == resetKey then
+        resetWindow()
+    elseif input.KeyCode == allKey then
+        toggleAll()
+    end
+end)
+
+-- ===== 10_debug.lua =====
+-- =====================================================================
+--  Debug bar (底部状态条)
+-- =====================================================================
+local T = YGF.T
+
+local debugBar = U.mk("TextButton", {
+    Name             = "DebugBar",
+    Size             = UDim2.new(1, -16, 0, 22),
+    Position         = UDim2.new(0, 8, 1, -26),
+    BackgroundColor3 = T.group,
+    BorderSizePixel  = 0,
+    Text             = "",
+    TextColor3       = T.accent,
+    Font             = Enum.Font.Code,
+    TextSize         = 11,
+    TextXAlignment   = Enum.TextXAlignment.Left,
+    AutoButtonColor  = false,
+    ZIndex           = 5,
+}, body)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, debugBar)
+U.mk("UIPadding", {
+    PaddingLeft = UDim.new(0, 8),
+}, debugBar)
+
+local debugOpen = false
+
+local function countEnabled()
+    local n = 0
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f and f.enabled then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function updateDebugBar()
+    local enabled = countEnabled()
+    local total = #STATE.order
+    local ms = STATE.frameMs or 0
+    if debugOpen then
+        local parts = {}
+        for _, id in ipairs(STATE.order) do
+            local f = STATE.byId[id]
+            if f and f.errCount and f.errCount > 0 then
+                parts[#parts + 1] = tostring(id) .. "=" .. tostring(f.errCount)
+            end
+        end
+        if #parts == 0 then
+            debugBar.Text = " errors: none"
+        else
+            debugBar.Text = " errors: " .. table.concat(parts, "  ")
+        end
+    else
+        debugBar.Text = string.format(" %.2f ms   %d/%d on", ms, enabled, total)
+    end
+end
+
+debugBar.MouseButton1Click:Connect(function()
+    debugOpen = not debugOpen
+    pcall(updateDebugBar)
+end)
+
 task.spawn(function()
-	while island.Parent do
-		TweenService:Create(islandGrad, TweenInfo.new(3, Enum.EasingStyle.Sine), {Rotation = 180}):Play()
-		task.wait(3)
-		TweenService:Create(islandGrad, TweenInfo.new(3, Enum.EasingStyle.Sine), {Rotation = 0}):Play()
-		task.wait(3)
-	end
+    while STATE.running do
+        task.wait(0.5)
+        pcall(updateDebugBar)
+    end
 end)
 
-local islandCorner = Instance.new("UICorner"); islandCorner.CornerRadius = UDim.new(1, 0); islandCorner.Parent = island
-local islandStroke = Instance.new("UIStroke"); islandStroke.Color = Color3.fromRGB(150, 150, 255); islandStroke.Thickness = 1.5; islandStroke.Transparency = 0.4; islandStroke.Parent = island
+-- ===== 11_features2.lua =====
+--=====================================================================
+--  Features 2
+--=====================================================================
 
-local indicator = Instance.new("Frame")
-indicator.AnchorPoint = Vector2.new(0.5, 0.5)
-indicator.Position = UDim2.fromScale(0.5, 0.5)
-indicator.Size = UDim2.fromOffset(30, 4)
-indicator.BackgroundColor3 = Color3.new(1, 1, 1)
-indicator.BackgroundTransparency = 0.5
-indicator.Parent = island
-local indCorner = Instance.new("UICorner"); indCorner.CornerRadius = UDim.new(1, 0); indCorner.Parent = indicator
+-- Auto Respawn -------------------------------------------------------
+YGF.register("autorespawn", "Auto Respawn", function()
+    local conns = {}
+    local inst = { conns = conns, parts = {} }
+
+    local function hookHum()
+        local c = U.char()
+        if not c then
+            return
+        end
+        local h = c:FindFirstChildOfClass("Humanoid")
+        if not h then
+            return
+        end
+        local c2 = h.Died:Connect(function()
+            task.wait(0.35)
+            pcall(function()
+                LocalPlayer:LoadCharacter()
+            end)
+        end)
+        table.insert(conns, c2)
+    end
+
+    inst.setup = function()
+        hookHum()
+        table.insert(conns, LocalPlayer.CharacterAdded:Connect(function()
+            task.wait(0.5)
+            hookHum()
+        end))
+    end
+
+    return inst
+end, nil, { cat = "Character", order = 10 })
+
+-- Infinite Jump -------------------------------------------------------
+YGF.register("infjump", "Infinite Jump", function()
+    local conns = {}
+    local inst = { conns = conns, parts = {} }
+
+    inst.setup = function()
+        table.insert(conns, UIS.JumpRequest:Connect(function()
+            local h = U.hum()
+            if h and h.Health > 0 then
+                pcall(function()
+                    h:ChangeState(Enum.HumanoidStateType.Jumping)
+                end)
+            end
+        end))
+    end
+
+    return inst
+end, nil, { cat = "Character", order = 11 })
+
+-- Walk on Water / 空中行走: 冻结 Y 轴下落 ---------------------------
+YGF.register("walkwater", "Walk On Air", function()
+    local conn = nil
+    local inst = { conns = {}, parts = {} }
+
+    inst.setup = function()
+        conn = RunService.Heartbeat:Connect(function()
+            local r = U.root()
+            local h = U.hum()
+            if not r or not h then
+                return
+            end
+            if h:GetState() ~= Enum.HumanoidStateType.Freefall
+                and h:GetState() ~= Enum.HumanoidStateType.Jumping then
+                return
+            end
+            if h.MoveDirection.Magnitude < 0.05 then
+                return
+            end
+            local cur = r.AssemblyLinearVelocity
+            pcall(function()
+                r.AssemblyLinearVelocity = Vector3.new(cur.X, math.max(cur.Y, -4), cur.Z)
+            end)
+        end)
+        table.insert(inst.conns, conn)
+    end
+
+    return inst
+end, nil, { cat = "Character", order = 12 })
+
+-- Full Bright --------------------------------------------------------
+YGF.register("bright", "Full Bright", function()
+    local saved = {}
+    local names = { "Brightness", "Ambient", "OutdoorAmbient", "FogEnd", "FogStart", "ClockTime" }
+    local inst = { conns = {}, parts = {} }
+
+    local function apply()
+        pcall(function()
+            Lighting.Brightness = 3
+            Lighting.Ambient = Color3.fromRGB(190, 190, 190)
+            Lighting.OutdoorAmbient = Color3.fromRGB(190, 190, 190)
+            Lighting.FogEnd = 1e7
+            Lighting.FogStart = 1e7
+            Lighting.ClockTime = 14
+        end)
+    end
+
+    inst.setup = function()
+        for _, n in ipairs(names) do
+            local ok, v = pcall(function()
+                return Lighting[n]
+            end)
+            if ok then
+                saved[n] = v
+            end
+        end
+        apply()
+    end
+
+    inst.loop = apply
+
+    inst.cleanup = function()
+        for n, v in pairs(saved) do
+            pcall(function()
+                Lighting[n] = v
+            end)
+        end
+    end
+
+    return inst
+end, nil, { cat = "World", order = 20, hz = 5 })
+
+-- No Fog (单独开关, 有些图 Full Bright 太亮) --------------------------
+YGF.register("nofog", "No Fog", function()
+    local of, ost
+    local inst = { conns = {}, parts = {} }
+
+    inst.setup = function()
+        pcall(function()
+            of = Lighting.FogEnd
+            ost = Lighting.FogStart
+        end)
+        pcall(function()
+            Lighting.FogEnd = 1e7
+            Lighting.FogStart = 1e7
+        end)
+    end
+
+    inst.cleanup = function()
+        pcall(function()
+            if of then Lighting.FogEnd = of end
+            if ost then Lighting.FogStart = ost end
+        end)
+    end
+
+    return inst
+end, nil, { cat = "World", order = 21 })
+
+-- Remove Effects / 去模糊去色差 ---------------------------------------
+YGF.register("noeffect", "Remove Effects", function()
+    local removed = {}
+    local inst = { conns = {}, parts = {} }
+
+    local classes = { "BlurEffect", "ColorCorrectionEffect", "BloomEffect",
+                      "SunRaysEffect", "DepthOfFieldEffect", "CameraEffect" }
+
+    local function sweep()
+        pcall(function()
+            for _, o in ipairs(Lighting:GetChildren()) do
+                for _, cls in ipairs(classes) do
+                    if o.ClassName == cls then
+                        local ok = pcall(function()
+                            o.Enabled = false
+                        end)
+                        if ok then
+                            removed[#removed + 1] = o
+                        end
+                    end
+                end
+            end
+        end)
+
+        pcall(function()
+            local cam = Workspace.CurrentCamera
+            if not cam then
+                return
+            end
+            for _, o in ipairs(cam:GetChildren()) do
+                for _, cls in ipairs(classes) do
+                    if o.ClassName == cls then
+                        pcall(function()
+                            o:Destroy()
+                        end)
+                    end
+                end
+            end
+        end)
+    end
+
+    inst.setup = function()
+        sweep()
+    end
+
+    inst.cleanup = function()
+        for _, o in ipairs(removed) do
+            pcall(function()
+                o.Enabled = true
+            end)
+        end
+        removed = {}
+    end
+
+    return inst
+end, nil, { cat = "World", order = 22, hz = 2 })
+
+-- FOV ----------------------------------------------------------------
+YGF.register("fov", "FOV 100", function()
+    local old
+    local inst = { conns = {}, parts = {} }
+
+    inst.setup = function()
+        local cam = Workspace.CurrentCamera
+        if not cam then
+            return
+        end
+        old = cam.FieldOfView
+        cam.FieldOfView = 100
+    end
+
+    inst.cleanup = function()
+        local cam = Workspace.CurrentCamera
+        if cam and old then
+            pcall(function()
+                cam.FieldOfView = old
+            end)
+        end
+    end
+
+    return inst
+end, nil, { cat = "Visual", order = 8 })
+
+-- FPS / Ping ---------------------------------------------------------
+YGF.register("perf", "FPS / Ping", function()
+    local frames = 0
+    local acc = 0
+    local fps = 0
+    local conn
+    local label
+    local inst = { conns = {}, parts = {} }
+
+    inst.setup = function()
+        label = U.mk("TextLabel", {
+            Name             = "PerfLabel",
+            Size             = UDim2.new(0, 140, 0, 22),
+            Position         = UDim2.new(1, -150, 0, -26),
+            BackgroundColor3 = Color3.fromRGB(26, 26, 31),
+            BorderSizePixel  = 0,
+            Text             = "FPS --",
+            TextColor3       = Color3.fromRGB(190, 220, 190),
+            Font             = Enum.Font.Code,
+            TextSize         = 12,
+            TextXAlignment   = Enum.TextXAlignment.Center,
+        }, body)
+        U.mk("UICorner", { CornerRadius = UDim.new(0, 4) }, label)
+        table.insert(inst.parts, label)
+
+        conn = RunService.Heartbeat:Connect(function(dt)
+            frames = frames + 1
+            acc = acc + dt
+            if acc >= 0.5 then
+                fps = math.floor(frames / acc)
+                frames = 0
+                acc = 0
+                pcall(function()
+                    local ping = game:GetService("Stats").Network.ServerStatsItem["Data Ping"].GetValue()
+                    label.Text = string.format("%d fps  %d ms", fps, math.floor(ping))
+                end)
+            end
+        end)
+        table.insert(inst.conns, conn)
+    end
+
+    return inst
+end, nil, { cat = "Misc", order = 30 })
+
+-- Teleport to Spawn --------------------------------------------------
+YGF.register("tpspawn", "TP To Spawn", function()
+    local c = U.char()
+    if not c then
+        return nil
+    end
+
+    local r = U.root()
+    if not r then
+        return nil
+    end
+
+    for _, v in ipairs(Workspace:GetDescendants()) do
+        if v:IsA("SpawnLocation") then
+            pcall(function()
+                r.CFrame = v.CFrame + Vector3.new(0, 4, 0)
+                r.AssemblyLinearVelocity = Vector3.zero
+            end)
+            U.notify("TP", "Teleported to spawn", 2)
+            return nil
+        end
+    end
+
+    U.notify("TP", "No SpawnLocation found", 3)
+    return nil
+end, nil, { cat = "Character", order = 13 })
+
+-- ===== 11b_hud.lua =====
+-- =====================================================================
+--  HUD -- Drawing 屏幕绘制层 (v2, 池按持有者隔离)
+--    HUD.map(ownerId)  -> 该功能的独立池
+--    池:p.acquire(kind) / p.put(obj) / p.purge() / p.count()
+--    池在 owner 的 cleanup 里 purge, 互不影响
+-- =====================================================================
+
+local Draw = nil
+do
+    local ok, lib = pcall(function()
+        return rawget(_G, "Drawing")
+    end)
+    if ok and type(lib) == "table" and type(lib.new) == "function" then
+        Draw = lib
+    end
+end
+
+local HUD = {}
+HUD.available = (Draw ~= nil)
+HUD.caps = {}
+
+local PROBE = { "Square", "Line", "Text", "Circle", "Triangle", "Quad", "Image", "Polygon" }
+
+for _, kind in ipairs(PROBE) do
+    local ok = false
+    if Draw then
+        local s, obj = pcall(Draw.new, kind)
+        if s and obj ~= nil then
+            ok = true
+            pcall(function()
+                obj:Remove()
+            end)
+        end
+    end
+    HUD.caps[kind] = ok
+end
+
+function HUD.has(kind)
+    return HUD.caps[kind] == true
+end
+
+-- ---------------------------------------------------------------------
+--  通用属性写入: 逐条 pcall, 单条失败不影响其它
+-- ---------------------------------------------------------------------
+function HUD.set(obj, prop, value)
+    if not obj then
+        return false
+    end
+    return pcall(function()
+        obj[prop] = value
+    end)
+end
+
+function HUD.kill(obj)
+    if not obj then
+        return
+    end
+    pcall(function()
+        obj:Remove()
+    end)
+end
+
+function HUD.screen(pos)
+    local cam = Workspace.CurrentCamera
+    if not cam or not pos then
+        return 0, 0, false, 0
+    end
+    local v, onScreen = cam:WorldToViewportPoint(pos)
+    return v.X, v.Y, onScreen, v.Z
+end
+
+-- ---------------------------------------------------------------------
+--  独立对象池
+-- ---------------------------------------------------------------------
+local owners = {}
+
+function HUD.map(ownerId)
+    local p = owners[ownerId]
+    if p then
+        return p
+    end
+
+    p = {
+        owner = ownerId,
+        pool  = {},   -- kind -> { obj, obj, ... } 空闲
+        used  = {},   -- obj  -> kind           使用中
+        n     = 0,
+    }
+
+    function p.acquire(kind)
+        if not Draw or not HUD.has(kind) then
+            return nil
+        end
+        p.pool[kind] = p.pool[kind] or {}
+        local obj = table.remove(p.pool[kind])
+        if not obj then
+            local ok, fresh = pcall(Draw.new, kind)
+            if not ok or fresh == nil then
+                return nil
+            end
+            obj = fresh
+            p.n = p.n + 1
+        end
+        p.used[obj] = kind
+        return obj
+    end
+
+    function p.put(obj)
+        if not obj then
+            return
+        end
+        local kind = p.used[obj]
+        if not kind then
+            return
+        end
+        p.used[obj] = nil
+        pcall(function()
+            obj.Visible = false
+        end)
+        p.pool[kind] = p.pool[kind] or {}
+        table.insert(p.pool[kind], obj)
+    end
+
+    -- 只删自己池里的对象, 绝不动别人的
+    function p.purge()
+        for obj in pairs(p.used) do
+            pcall(function()
+                obj:Remove()
+            end)
+        end
+        for _, bucket in pairs(p.pool) do
+            for _, obj in ipairs(bucket) do
+                pcall(function()
+                    obj:Remove()
+                end)
+            end
+        end
+        p.pool = {}
+        p.used = {}
+        p.n = 0
+        owners[ownerId] = nil
+    end
+
+    function p.count()
+        return p.n
+    end
+
+    owners[ownerId] = p
+    return p
+end
+
+YGF.HUD = HUD
+
+-- ===== 12_settings.lua =====
+-- =====================================================================
+--  Settings page
+-- =====================================================================
+local _, settingsPage = YGF.ensureTab("Settings")
+
+local SLD_H = 46
+local sliders = {}
+
+local function makeSlider(key, label, minV, maxV, step, order)
+    local holder = U.mk("Frame", {
+        Size                 = UDim2.new(1, 0, 0, SLD_H),
+        BackgroundTransparency = 1,
+        LayoutOrder          = order,
+    }, settingsPage)
+
+    local cur = tonumber(YGF.getOpt(key, minV)) or minV
+    local cap = math.max(0, math.min(1, (cur - minV) / (maxV - minV)))
+
+    local track = U.mk("Frame", {
+        Size             = UDim2.new(1, 0, 0, 6),
+        Position         = UDim2.new(0, 0, 0, 26),
+        BackgroundColor3 = T.cardHover,
+        BorderSizePixel  = 0,
+    }, holder)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, 3) }, track)
+
+    local fill = U.mk("Frame", {
+        Size             = UDim2.new(cap, 0, 1, 0),
+        BackgroundColor3 = T.accentDim,
+        BorderSizePixel  = 0,
+    }, track)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, 3) }, fill)
+
+    local lbl = U.mk("TextLabel", {
+        Size             = UDim2.new(1, -70, 0, 18),
+        Position         = UDim2.new(0, 0, 0, 0),
+        BackgroundTransparency = 1,
+        Text             = label,
+        TextColor3       = T.text,
+        TextXAlignment   = Enum.TextXAlignment.Left,
+        Font             = Enum.Font.Gotham,
+        TextSize         = 12,
+    }, holder)
+
+    local valLbl = U.mk("TextLabel", {
+        Size             = UDim2.new(0, 66, 0, 18),
+        Position         = UDim2.new(1, -66, 0, 0),
+        BackgroundTransparency = 1,
+        Text             = tostring(math.floor(cur)),
+        TextColor3       = T.accent,
+        TextXAlignment   = Enum.TextXAlignment.Right,
+        Font             = Enum.Font.Code,
+        TextSize         = 12,
+    }, holder)
+
+    local hit = U.mk("TextButton", {
+        Size             = UDim2.new(1, 0, 0, 16),
+        Position         = UDim2.new(0, 0, 0, 21),
+        BackgroundTransparency = 1,
+        Text             = "",
+        AutoButtonColor  = false,
+    }, holder)
+
+    local dragging = false
+    local moveConn = nil
+    local endConn = nil
+
+    local function setFromX(x, absW)
+        if not absW or absW <= 0 then
+            return
+        end
+        local frac = math.clamp(x / absW, 0, 1)
+        local raw = minV + (maxV - minV) * frac
+        local snapped = math.floor(raw / step + 0.5) * step
+        snapped = math.clamp(snapped, minV, maxV)
+        fill.Size = UDim2.new(frac, 0, 1, 0)
+        valLbl.Text = tostring(snapped)
+        YGF.setOpt(key, snapped)
+    end
+
+    local function beginDrag(input)
+        dragging = true
+        local px = hit.AbsolutePosition.X
+        setFromX(input.Position.X - px, hit.AbsoluteSize.X)
+
+        moveConn = UIS.InputChanged:Connect(function(inp)
+            if not dragging then
+                return
+            end
+            if inp.UserInputType == Enum.UserInputType.MouseMovement
+                or inp.UserInputType == Enum.UserInputType.Touch then
+                local px2 = hit.AbsolutePosition.X
+                setFromX(inp.Position.X - px2, hit.AbsoluteSize.X)
+            end
+        end)
+
+        endConn = UIS.InputEnded:Connect(function(inp)
+            if inp.UserInputType == Enum.UserInputType.MouseButton1
+                or inp.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+                if moveConn then
+                    pcall(function() moveConn:Disconnect() end)
+                    moveConn = nil
+                end
+                if endConn then
+                    pcall(function() endConn:Disconnect() end)
+                    endConn = nil
+                end
+            end
+        end)
+    end
+
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            beginDrag(input)
+        end
+    end)
+
+    table.insert(sliders, {
+        key = key,
+        fill = fill,
+        val = valLbl,
+        minV = minV,
+        maxV = maxV,
+        step = step,
+    })
+    return holder
+end
+
+makeSlider("speedValue", "Walk Speed",   20,   200,  5,   1)
+makeSlider("jumpValue",  "Jump Power",   50,   300,  10,  2)
+makeSlider("flySpeed",   "Fly Speed",    20,   200,  5,   3)
+makeSlider("espMaxDist", "ESP Distance", 200,  3000, 100, 4)
+
+-- ---------------------------------------------------------------------
+-- Reset
+-- ---------------------------------------------------------------------
+local resetBtn = U.mk("TextButton", {
+    Name             = "ResetBtn",
+    Size             = UDim2.new(1, 0, 0, 30),
+    BackgroundColor3 = T.danger,
+    BorderSizePixel  = 0,
+    Text             = "Reset Config",
+    TextColor3       = T.dangerText,
+    Font             = Enum.Font.GothamBold,
+    TextSize         = 13,
+    AutoButtonColor  = false,
+    LayoutOrder      = 99,
+}, settingsPage)
+U.mk("UICorner", { CornerRadius = UDim.new(0, 5) }, resetBtn)
+
+resetBtn.MouseButton1Click:Connect(function()
+    pcall(function()
+        LocalPlayer:SetAttribute("YGF_cfg", "")
+    end)
+    U.notify("YG Universal", "Config cleared", 3)
+end)
+
+YGF.GUI.sliders = sliders
+
+-- 把当前 OPTS 里的值同步到滑条外观上
+-- 用途: 配置加载完成后调用, 让界面显示存档值而不是默认值
+function YGF.syncSliders()
+    for _, s in ipairs(sliders) do
+        local v = tonumber(YGF.getOpt(s.key, s.minV))
+        if v then
+            local span = s.maxV - s.minV
+            local frac = 0
+            if span > 0 then
+                frac = math.clamp((v - s.minV) / span, 0, 1)
+            end
+            pcall(function()
+                s.fill.Size = UDim2.new(frac, 0, 1, 0)
+            end)
+            pcall(function()
+                s.val.Text = tostring(math.floor(v))
+            end)
+        end
+    end
+end
+
+-- ===== 14_features3.lua =====
+--=====================================================================
+--  Features 3 -- advanced
+--=====================================================================
+
+-- Click TP -----------------------------------------------------------
+-- 按住 Ctrl 点鼠标左键, 传送到点击位置的地面
+YGF.register("clicktp", "Click TP (Ctrl)", function()
+    local conns = {}
+    local inst = { conns = conns, parts = {} }
+
+    local function doClick()
+        local mouse = LocalPlayer:GetMouse()
+        if not mouse then
+            return
+        end
+        local hit = mouse.Hit
+        if not hit then
+            return
+        end
+        local r = U.root()
+        if not r then
+            return
+        end
+        pcall(function()
+            r.CFrame = hit + Vector3.new(0, 3, 0)
+            r.AssemblyLinearVelocity = Vector3.zero
+        end)
+        U.notify("Click TP", "teleported", 1.5)
+    end
+
+    inst.setup = function()
+        table.insert(conns, UIS.InputBegan:Connect(function(input, gpe)
+            if gpe then
+                return
+            end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+                return
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
+                doClick()
+            end
+        end))
+    end
+
+    return inst
+end, nil, { cat = "Character", order = 14 })
+
+-- Freeze self --------------------------------------------------------
+YGF.register("freeze", "Freeze Self", function()
+    local saved = {}
+    local inst = { conns = {}, parts = {} }
+
+    inst.setup = function()
+        local h = U.hum()
+        local r = U.root()
+        if not h or not r then
+            return
+        end
+        saved.walk = h.WalkSpeed
+        saved.jump = h.JumpPower
+        saved.useJump = h.UseJumpPower
+        pcall(function()
+            h.WalkSpeed = 0
+            h.JumpPower = 0
+        end)
+    end
+
+    inst.cleanup = function()
+        local h = U.hum()
+        if not h then
+            return
+        end
+        pcall(function()
+            if saved.walk then
+                h.WalkSpeed = saved.walk
+            end
+            if saved.jump then
+                h.JumpPower = saved.jump
+            end
+            if saved.useJump ~= nil then
+                h.UseJumpPower = saved.useJump
+            end
+        end)
+    end
+
+    return inst
+end, nil, { cat = "Character", order = 15 })
+
+-- Damage / Health snapshot --------------------------------------------
+YGF.register("vitals", "Vitals HUD", function()
+    local inst = { conns = {}, parts = {} }
+    local gui, mount
+    local lbl
+
+    inst.setup = function()
+        lbl = U.mk("TextLabel", {
+            Name             = "Vitals",
+            Size             = UDim2.new(0, 190, 0, 22),
+            BackgroundColor3 = Color3.fromRGB(26, 26, 31),
+            BorderSizePixel  = 0,
+            Text             = "HP --  WALK --",
+            TextColor3       = Color3.fromRGB(200, 230, 205),
+            Font             = Enum.Font.Code,
+            TextSize         = 12,
+            TextXAlignment   = Enum.TextXAlignment.Left,
+        }, body)
+        U.mk("UICorner", { CornerRadius = UDim.new(0, 4) }, lbl)
+        U.mk("UIPadding", {
+            PaddingLeft = UDim.new(0, 8),
+        }, lbl)
+        table.insert(inst.parts, lbl)
+        pcall(function()
+            lbl.Position = UDim2.new(0, 12, 1, -56)
+        end)
+    end
+
+    inst.loop = function()
+        local h = U.hum()
+        if not h then
+            return
+        end
+        pcall(function()
+            lbl.Text = string.format(
+                "HP %d/%d   WALK %d   JP %d",
+                math.floor(h.Health),
+                math.floor(h.MaxHealth),
+                math.floor(h.WalkSpeed),
+                math.floor(h.JumpPower)
+            )
+        end)
+    end
+
+    inst.hz = 8
+
+    return inst
+end, nil, { cat = "Visual", order = 9 })
+
+-- ===== 15_visualfx.lua =====
+-- =====================================================================
+--  Visual FX
+--  依赖 HUD v2 (按 owner 隔离的池)
+-- =====================================================================
+local HUD = YGF.HUD
+local T   = YGF.T
+
+-- =====================================================================
+--  ESP [Framed  ]  双层方框 + 上下扫描线 + 名字 + 距离
+-- =====================================================================
+YGF.register("espframe", "ESP [Framed]", function()
+    if not HUD.has("Square") or not HUD.has("Text") then
+        return nil
+    end
+
+    local pool = HUD.map("espframe")
+    local inst = { conns = {}, parts = {}, map = {}, pool = pool }
+    local MAXD = 900
+    local SCAN_PERIOD = 1.15
+
+    local function newNode()
+        local rec = {}
+        rec.outer = pool.acquire("Square")
+        rec.inner = pool.acquire("Square")
+        rec.scan  = pool.acquire("Square")
+        rec.name  = pool.acquire("Text")
+        rec.dist  = pool.acquire("Text")
+
+        if rec.outer then
+            HUD.set(rec.outer, "Thickness", 1)
+            HUD.set(rec.outer, "Filled", false)
+            HUD.set(rec.outer, "Transparency", 0.72)
+            HUD.set(rec.outer, "Color", T.accentDim)
+            HUD.set(rec.outer, "Visible", false)
+        end
+
+        if rec.inner then
+            HUD.set(rec.inner, "Thickness", 1)
+            HUD.set(rec.inner, "Filled", false)
+            HUD.set(rec.inner, "Transparency", 0.13)
+            HUD.set(rec.inner, "Color", T.accent)
+            HUD.set(rec.inner, "Visible", false)
+        end
+
+        if rec.scan then
+            HUD.set(rec.scan, "Thickness", 1)
+            HUD.set(rec.scan, "Filled", true)
+            HUD.set(rec.scan, "Transparency", 0.82)
+            HUD.set(rec.scan, "Color", T.accent)
+            HUD.set(rec.scan, "Visible", false)
+        end
+
+        if rec.name then
+            HUD.set(rec.name, "Size", 13)
+            HUD.set(rec.name, "Center", true)
+            HUD.set(rec.name, "Outline", true)
+            HUD.set(rec.name, "Color", T.text)
+            HUD.set(rec.name, "Visible", false)
+        end
+
+        if rec.dist then
+            HUD.set(rec.dist, "Size", 11)
+            HUD.set(rec.dist, "Center", true)
+            HUD.set(rec.dist, "Outline", true)
+            HUD.set(rec.dist, "Color", T.accent)
+            HUD.set(rec.dist, "Visible", false)
+        end
+
+        rec.t = 0
+        return rec
+    end
+
+    local function hide(rec)
+        if not rec then
+            return
+        end
+        HUD.set(rec.outer, "Visible", false)
+        HUD.set(rec.inner, "Visible", false)
+        HUD.set(rec.scan, "Visible", false)
+        HUD.set(rec.name, "Visible", false)
+        HUD.set(rec.dist, "Visible", false)
+    end
+
+    local function release(rec)
+        if not rec then
+            return
+        end
+        pool.put(rec.outer)
+        pool.put(rec.inner)
+        pool.put(rec.scan)
+        pool.put(rec.name)
+        pool.put(rec.dist)
+    end
+
+    local function ensure(plr)
+        if plr == LocalPlayer then
+            return
+        end
+        if inst.map[plr] then
+            return
+        end
+        inst.map[plr] = newNode()
+    end
+
+    local function box(obj, x, y, w, h)
+if not obj then
+            return
+        end
+        HUD.set(obj, "Position", Vector2.new(x, y))
+        HUD.set(obj, "Size", Vector2.new(w, h))
+        HUD.set(obj, "Visible", true)
+    end
+
+    inst.setup = function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            ensure(p)
+        end
+
+        table.insert(inst.conns, Players.PlayerAdded:Connect(function(p)
+            ensure(p)
+table.insert(inst.conns, p.CharacterAdded:Connect(function()
+                task.wait(0.3)
+                ensure(p)
+            end))
+        end))
+
+        table.insert(inst.conns, Players.PlayerRemoving:Connect(function(p)
+            local rec = inst.map[p]
+            if rec then
+                release(rec)
+                inst.map[p] = nil
+            end
+        end))
+    end
+
+    inst.loop = function(dt)
+        local myRoot = U.root()
+        local cam = Workspace.CurrentCamera
+        if not myRoot or not cam then
+            return
+        end
+
+        local maxD = YGF.getOpt("espMaxDist", MAXD)
+        local myPos = myRoot.Position
+        local vp = cam.ViewportSize
+
+        for _, info in ipairs(U.players()) do
+            local rec = inst.map[info.player]
+            if rec then
+                local d = U.dist(myPos, info.hrp.Position)
+                if d > maxD then
+                    hide(rec)
+                else
+                    local head = info.char:FindFirstChild("Head")
+                    local topPos
+                    if head then
+                        topPos = head.Position + Vector3.new(0, head.Size.Y * 0.5, 0)
+                    else
+                        topPos = info.hrp.Position + Vector3.new(0, 2, 0)
+                    end
+                    local botPos = info.hrp.Position - Vector3.new(0, 3, 0)
+
+                    local ax, ay, aOn = HUD.screen(topPos)
+                    local bx, by, bOn = HUD.screen(botPos)
+
+                    if aOn and bOn then
+                        local hh = by - ay
+                        if hh < 8 then hh = 8 end
+                        local ww = hh * 0.55
+                        local cx = (ax + bx) * 0.5
+                        local x0 = cx - ww * 0.5
+                        local y0 = ay
+
+                        if x0 + ww < -20 or x0 > vp.X + 20
+                            or y0 + hh < -20 or y0 > vp.Y + 20 then
+                            hide(rec)
+                        else
+                            box(rec.outer, x0 - 2, y0 - 2, ww + 4, hh + 4)
+                            box(rec.inner, x0, y0, ww, hh)
+
+                            -- 扫描线: 在框内自上而下循环
+                            rec.t = (rec.t + (dt or 0.016) / SCAN_PERIOD) % 1
+                            local sy = y0 + hh * rec.t
+                            if rec.scan then
+                                HUD.set(rec.scan, "Position", Vector2.new(x0, sy))
+                                HUD.set(rec.scan, "Size", Vector2.new(ww, 1))
+                                HUD.set(rec.scan, "Visible", true)
+                            end
+
+                            HUD.set(rec.name, "Position", Vector2.new(cx, y0 - 16))
+                            HUD.set(rec.name, "Text", tostring(info.player.Name))
+                            HUD.set(rec.name, "Visible", true)
+
+                            HUD.set(rec.dist, "Position", Vector2.new(cx, y0 + hh + 3))
+                            HUD.set(rec.dist, "Text", tostring(math.floor(d)) .. "m")
+                            HUD.set(rec.dist, "Visible", true)
+                        end
+                    else
+                        hide(rec)
+                    end
+                end
+            end
+        end
+    end
+
+    inst.cleanup = function()
+        for plr, rec in pairs(inst.map) do
+            release(rec)
+            inst.map[plr] = nil
+        end
+        inst.map = {}
+        U.sweep(inst)
+        if inst.pool then
+            pcall(inst.pool.purge, inst.pool)
+        end
+    end
+
+    return inst
+end, nil, { cat = "Visual", order = 12, hz = 30 })
+
+-- ===== 13_debugpage.lua =====
+-- =====================================================================
+--  Debug page -- 可交互
+-- =====================================================================
+local T = YGF.T
+local _, dbgPage = YGF.ensureTab("Debug")
+
+local DBG_ORD = 0
+
+local function nextOrder()
+    DBG_ORD = DBG_ORD + 1
+    return DBG_ORD
+end
+
+local function dbgHead(text)
+    return U.mk("TextLabel", {
+        Size             = UDim2.new(1, 0, 0, 18),
+        BackgroundTransparency = 1,
+        Text             = text,
+        TextColor3       = T.accent,
+        TextXAlignment   = Enum.TextXAlignment.Left,
+        Font             = Enum.Font.GothamBold,
+        TextSize         = 11,
+        LayoutOrder      = nextOrder(),
+    }, dbgPage)
+end
+
+local function dbgRow(text)
+    return U.mk("TextLabel", {
+        Size             = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Text             = text,
+        TextColor3       = T.textDim,
+        TextXAlignment   = Enum.TextXAlignment.Left,
+        Font             = Enum.Font.Code,
+        TextSize         = 11,
+        LayoutOrder      = nextOrder(),
+    }, dbgPage)
+end
+
+-- ---- RUNTIME ----
+dbgHead("RUNTIME")
+local infoRows = {}
+for i = 1, 4 do
+    infoRows[i] = dbgRow("")
+end
+
+-- ---- FEATURES (可点) ----
+dbgHead("FEATURES  (click to toggle)")
+local featRows = {}
+for _, id in ipairs(STATE.order) do
+    local f = STATE.byId[id]
+    local btn = U.mk("TextButton", {
+        Name             = "Dbg_" .. tostring(id),
+        Size             = UDim2.new(1, 0, 0, 18),
+        BackgroundTransparency = 1,
+        Text             = "",
+        TextColor3       = T.textDim,
+        TextXAlignment   = Enum.TextXAlignment.Left,
+        Font             = Enum.Font.Code,
+        TextSize         = 11,
+        AutoButtonColor  = false,
+        LayoutOrder      = nextOrder(),
+    }, dbgPage)
+    btn.MouseButton1Click:Connect(function()
+        pcall(function()
+            YGF.toggle(id)
+        end)
+    end)
+    btn.MouseEnter:Connect(function()
+        pcall(function()
+            btn.BackgroundTransparency = 0.85
+            btn.BackgroundColor3 = T.card
+        end)
+    end)
+    btn.MouseLeave:Connect(function()
+        pcall(function()
+            btn.BackgroundTransparency = 1
+        end)
+    end)
+    table.insert(featRows, { id = id, btn = btn })
+end
+
+-- ---- LOG ----
+dbgHead("LOG")
+local logRows = {}
+for i = 1, 7 do
+    logRows[i] = dbgRow("")
+end
+
+YGF.GUI.debugRows = {
+    info = infoRows,
+    feat = featRows,
+    log  = logRows,
+}
+
+-- ---------------------------------------------------------------
+local logBuf = {}
+local logCount = 0
+local LOG_MAX = 7
+
+function YGF.log(msg)
+    logCount = logCount + 1
+    if logCount > LOG_MAX then
+        for i = 1, LOG_MAX - 1 do
+            logBuf[i] = logBuf[i + 1]
+        end
+        logBuf[LOG_MAX] = nil
+        logCount = LOG_MAX
+    end
+    logBuf[logCount] = os.date("%H:%M:%S") .. " " .. tostring(msg)
+
+    for i, lbl in ipairs(logRows) do
+        pcall(function()
+            lbl.Text = logBuf[i] or ""
+        end)
+    end
+end
+
+YGF.log("debug page ready")
+
+-- ---------------------------------------------------------------
 task.spawn(function()
-	while indicator.Parent do
-		TweenService:Create(indicator, TweenInfo.new(1.5), {Size = UDim2.fromOffset(50, 4), BackgroundTransparency = 0.1}):Play()
-		task.wait(1.5)
-		TweenService:Create(indicator, TweenInfo.new(1.5), {Size = UDim2.fromOffset(30, 4), BackgroundTransparency = 0.5}):Play()
-		task.wait(1.5)
-	end
+    while STATE.running do
+        task.wait(0.5)
+
+        local enabled, errCount, total = 0, 0, 0
+        for _, id in ipairs(STATE.order) do
+            local f = STATE.byId[id]
+            if f then
+                total = total + 1
+                if f.enabled then
+                    enabled = enabled + 1
+                end
+                if f.errCount and f.errCount > 0 then
+                    errCount = errCount + f.errCount
+                end
+            end
+        end
+
+        local ch = LocalPlayer.Character
+        local hrpY = "n/a"
+        if ch then
+            local r = ch:FindFirstChild("HumanoidRootPart")
+            if r then
+                hrpY = string.format("%.1f", r.Position.Y)
+            end
+        end
+
+        pcall(function()
+            infoRows[1].Text = string.format("frame     %.2f ms", STATE.frameMs or 0)
+            infoRows[2].Text = string.format("features  %d / %d on", enabled, total)
+            infoRows[3].Text = string.format("errors    %d", errCount)
+            infoRows[4].Text = "hrp.y     " .. hrpY
+        end)
+
+        for _, rec in ipairs(featRows) do
+            local f = STATE.byId[rec.id]
+            if f then
+                local mark = f.enabled and "[+]" or "[ ]"
+                local hz = f.hz and (" @" .. tostring(f.hz)) or ""
+                local ec = ""
+                if f.errCount and f.errCount > 0 then
+                    ec = " !" .. tostring(f.errCount)
+                end
+                pcall(function()
+                    rec.btn.Text = mark .. " " .. tostring(f.name)
+                        .. " [" .. tostring(f.cat) .. "]" .. hz .. ec
+                    rec.btn.TextColor3 = f.enabled and T.accent or T.textDim
+                end)
+            end
+        end
+    end
 end)
 
--- 展开面板 (改用 UIGridLayout 九宫格)
-local expandedFrame = Instance.new("Frame")
-expandedFrame.Size = UDim2.fromScale(1, 1); expandedFrame.BackgroundTransparency = 1
-expandedFrame.Visible = false; expandedFrame.ZIndex = 12; expandedFrame.Parent = island
 
-local gridLayout = Instance.new("UIGridLayout")
-gridLayout.CellSize = UDim2.fromOffset(90, 35)
-gridLayout.CellPadding = UDim2.fromOffset(10, 10)
-gridLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-gridLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
-gridLayout.Parent = expandedFrame
-
-local function createCategoryBtn(text, icon, layoutOrder)
-	local btn = Instance.new("TextButton")
-	btn.BackgroundColor3 = THEME.BgPanel
-	btn.Text = icon .. " " .. text; btn.TextColor3 = THEME.TextWhite
-	btn.TextSize = 12; btn.Font = Enum.Font.GothamBold; btn.AutoButtonColor = false
-	btn.ZIndex = 13; btn.LayoutOrder = layoutOrder; btn.Parent = expandedFrame
-
-	local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = btn
-	local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(80,80,90); s.Thickness = 1; s.Transparency = 0.5; s.Parent = btn
-	
-	btn.MouseEnter:Connect(function() 
-		TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(60, 60, 75)}):Play()
-		TweenService:Create(s, TweenInfo.new(0.2), {Color = THEME.Accent, Transparency = 0}):Play()
-	end)
-	btn.MouseLeave:Connect(function() 
-		TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = THEME.BgPanel}):Play()
-		TweenService:Create(s, TweenInfo.new(0.2), {Color = Color3.fromRGB(80,80,90), Transparency = 0.5}):Play()
-	end)
-	btn.Activated:Connect(function() playSound(sndClick) end)
-	return btn
-end
-
-local btnHome = createCategoryBtn("状态", "📊", 1)
-local btnSettings = createCategoryBtn("属性", "⚡", 2)
-local btnTools = createCategoryBtn("实用", "🛠️", 3)
-local btnVisuals = createCategoryBtn("视觉", "👁️", 4)
-local btnUtils = createCategoryBtn("坐标", "📌", 5) 
-local btnPlayers = createCategoryBtn("玩家", "👥", 6)
-local btnAntiCheat = createCategoryBtn("安全", "🛡️", 7) 
-local btnMusic = createCategoryBtn("音乐", "🎵", 8) 
-local btnAssist = createCategoryBtn("战斗", "⚔️", 9) 
-
-local isExpanded = false
-local isAnimating = false
-local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-
-local function toggleIsland()
-	if isAnimating then return end
-	isAnimating = true; isExpanded = not isExpanded
-
-	expandedFrame.Visible = isExpanded
-	indicator.Visible = not isExpanded
-	playSound(isExpanded and sndToggle or sndClick)
-
-	-- 展开尺寸改为：宽 330，高 160（完美适配九宫格）
-	local targetSize = isExpanded and UDim2.fromOffset(330, 160) or UDim2.fromOffset(140, 36)
-	local targetCorner = isExpanded and UDim.new(0, 20) or UDim.new(1, 0)
-
-	local tw = TweenService:Create(island, tweenInfo, { Size = targetSize })
-	local twC = TweenService:Create(islandCorner, tweenInfo, { CornerRadius = targetCorner })
-	tw:Play(); twC:Play()
-	tw.Completed:Connect(function() isAnimating = false; tw:Destroy(); twC:Destroy() end)
-end
-island.Activated:Connect(toggleIsland)
-
--- ==================== 2. 窗口管理器 ====================
-local currentZIndex = 50
-local windowCount = 0
-
-local function bringToFront(win)
-	currentZIndex = currentZIndex + 1
-	if currentZIndex > 5000 then currentZIndex = 50 end
-	win.ZIndex = currentZIndex
-	for _, child in ipairs(win:GetDescendants()) do
-		if child:IsA("GuiObject") then
-			if child:GetAttribute("BaseZ") then child.ZIndex = currentZIndex + child:GetAttribute("BaseZ") 
-			else child.ZIndex = currentZIndex + 1 end
-		end
-	end
-end
-
-local function makeDraggable(frame, dragArea)
-	local dragging, dragStart, startPos
-	dragArea.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true; dragStart = input.Position; startPos = frame.Position
-			bringToFront(frame)
-			input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end)
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - dragStart
-			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-		end
-	end)
-end
-
-local function makeResizable(frame, resizeGrip)
-	local resizing, resizeStart, startSize
-	resizeGrip.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			resizing = true; resizeStart = input.Position; startSize = frame.AbsoluteSize
-			bringToFront(frame)
-			input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then resizing = false end end)
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - resizeStart
-			local newWidth = math.max(300, startSize.X + delta.X)
-			local newHeight = math.max(200, startSize.Y + delta.Y)
-			frame.Size = UDim2.fromOffset(newWidth, newHeight)
-		end
-	end)
-end
-
-local function createWindow(titleStr, height)
-	if isExpanded and not isAnimating then toggleIsland() end
-	windowCount = windowCount + 1
-	local offset = (windowCount % 5) * 25
-
-	local win = Instance.new("Frame")
-	win.Size = UDim2.fromOffset(340, height or 260)
-	win.AnchorPoint = Vector2.new(0.5, 0.5)
-	win.Position = UDim2.new(0.5, offset, 0.5, offset)
-	win.BackgroundColor3 = THEME.BgDark
-	win.BackgroundTransparency = 0.05 
-	win.BorderSizePixel = 0
-	win.ClipsDescendants = true
-	win.Parent = screenGui
-	win:SetAttribute("BaseZ", 0)
-	
-	local shadow = Instance.new("ImageLabel")
-	shadow.Size = UDim2.new(1, 30, 1, 30); shadow.Position = UDim2.new(0, -15, 0, -15)
-	shadow.BackgroundTransparency = 1; shadow.Image = "rbxassetid://1316045217"
-	shadow.ImageColor3 = Color3.new(0,0,0); shadow.ImageTransparency = 0.4; shadow.ScaleType = Enum.ScaleType.Slice
-	shadow.SliceCenter = Rect.new(10,10,118,118); shadow.Parent = win; shadow:SetAttribute("BaseZ", -1)
-
-	local winGrad = Instance.new("UIGradient")
-	winGrad.Color = ColorSequence.new{ColorSequenceKeypoint.new(0, Color3.fromRGB(35, 35, 45)), ColorSequenceKeypoint.new(1, Color3.fromRGB(15, 15, 20))}
-	winGrad.Rotation = 45; winGrad.Parent = win
-
-	local winCorner = Instance.new("UICorner"); winCorner.CornerRadius = UDim.new(0, 16); winCorner.Parent = win
-	local winStroke = Instance.new("UIStroke"); winStroke.Color = Color3.fromRGB(100, 100, 120); winStroke.Thickness = 1.5; winStroke.Transparency = 0.3; winStroke.Parent = win
-
-	local topBar = Instance.new("TextButton")
-	topBar.Size = UDim2.new(1, 0, 0, 48)
-	topBar.BackgroundColor3 = Color3.fromRGB(45, 45, 55); topBar.BackgroundTransparency = 0.2
-	topBar.Text = "  " .. titleStr
-	topBar.TextColor3 = THEME.TextWhite; topBar.Font = Enum.Font.GothamBold; topBar.TextSize = 15
-	topBar.TextXAlignment = Enum.TextXAlignment.Left; topBar.AutoButtonColor = false
-	topBar.Parent = win; topBar:SetAttribute("BaseZ", 1)
-	
-	local tbCorner = Instance.new("UICorner"); tbCorner.CornerRadius = UDim.new(0, 16); tbCorner.Parent = topBar
-	
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.AnchorPoint = Vector2.new(1, 0.5); closeBtn.Position = UDim2.new(1, -15, 0.5, 0)
-	closeBtn.Size = UDim2.fromOffset(26, 26); closeBtn.BackgroundColor3 = THEME.Danger
-	closeBtn.Text = "✕"; closeBtn.TextColor3 = THEME.TextWhite; closeBtn.TextSize = 14
-	closeBtn.Font = Enum.Font.GothamBold; closeBtn.AutoButtonColor = false
-	closeBtn.Parent = topBar; closeBtn:SetAttribute("BaseZ", 2)
-	
-	local cbCorner = Instance.new("UICorner"); cbCorner.CornerRadius = UDim.new(1, 0); cbCorner.Parent = closeBtn
-
-	local content = Instance.new("Frame")
-	content.Size = UDim2.new(1, -30, 1, -60); content.Position = UDim2.new(0, 15, 0, 55)
-	content.BackgroundTransparency = 1; content.Parent = win; content:SetAttribute("BaseZ", 1)
-	
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.fromScale(1,1); scroll.BackgroundTransparency = 1
-	scroll.ScrollBarThickness = 2; scroll.CanvasSize = UDim2.new(0,0,0,0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.ScrollBarImageTransparency = 0.5
-	scroll.Parent = content; scroll:SetAttribute("BaseZ", 1)
-
-	local resizeGrip = Instance.new("TextButton")
-	resizeGrip.AnchorPoint = Vector2.new(1, 1); resizeGrip.Position = UDim2.new(1, 0, 1, 0)
-	resizeGrip.Size = UDim2.fromOffset(25, 25); resizeGrip.BackgroundTransparency = 1
-	resizeGrip.Text = "⤡"; resizeGrip.TextColor3 = THEME.TextGray; resizeGrip.TextSize = 20
-	resizeGrip.AutoButtonColor = false; resizeGrip.ZIndex = 50; resizeGrip.Parent = win
-
-	makeDraggable(win, topBar)
-	makeResizable(win, resizeGrip)
-	win.InputBegan:Connect(function() bringToFront(win) end)
-	
-	closeBtn.Activated:Connect(function() 
-		playSound(sndClick)
-		local tw = TweenService:Create(win, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Size = UDim2.fromOffset(0,0), BackgroundTransparency = 1})
-		tw:Play(); tw.Completed:Connect(function() win:Destroy() end)
-	end)
-
-	local originalSize = win.Size
-	win.Size = UDim2.fromOffset(0, 0); win.BackgroundTransparency = 1
-	TweenService:Create(win, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Size = originalSize, BackgroundTransparency = 0.05}):Play()
-
-	bringToFront(win)
-	return scroll
-end
-
--- ==================== 3. UI 组件生成器 ====================
-local function createActionBtn(parent, textStr, yPos, isToggle, callback, initialState)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, 0, 0, 38); btn.Position = UDim2.new(0, 0, 0, yPos)
-	btn.BackgroundColor3 = (isToggle and initialState) and THEME.Success or (isToggle and THEME.BgPanel or THEME.Accent)
-	btn.Text = textStr .. (isToggle and (initialState and " : 开启" or " : 关闭") or "")
-	btn.TextColor3 = THEME.TextWhite; btn.Font = Enum.Font.GothamBold; btn.TextSize = 14
-	btn.Parent = parent; btn:SetAttribute("BaseZ", 2)
-	btn:SetAttribute("IsAccentBtn", not isToggle) 
-	local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = btn
-	
-	local state = initialState or false
-	if isToggle then btn:SetAttribute("IsActive", state) end
-	
-	btn.MouseEnter:Connect(function() TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = state and THEME.Success or (isToggle and Color3.fromRGB(50,50,65) or THEME.Accent:Lerp(Color3.new(1,1,1), 0.2))}):Play() end)
-	btn.MouseLeave:Connect(function() TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = state and THEME.Success or (isToggle and THEME.BgPanel or THEME.Accent)}):Play() end)
-	
-	btn.Activated:Connect(function()
-		if isToggle then
-			state = not state
-			btn.BackgroundColor3 = state and THEME.Success or THEME.BgPanel
-			btn.Text = textStr .. (state and " : 开启" or " : 关闭")
-			btn:SetAttribute("IsActive", state)
-			playSound(sndToggle)
-		else
-			playSound(sndClick)
-		end
-		callback(state, btn)
-	end)
-	
-	btn:GetAttributeChangedSignal("IsActive"):Connect(function()
-		local active = btn:GetAttribute("IsActive")
-		if active ~= state and isToggle then
-			state = active; btn.BackgroundColor3 = state and THEME.Success or THEME.BgPanel
-			btn.Text = textStr .. (state and " : 开启" or " : 关闭")
-		end
-	end)
-	return btn
-end
-
-local function createSlider(parent, textStr, minVal, maxVal, defaultVal, yPos, callback)
-	local container = Instance.new("Frame")
-	container.Size = UDim2.new(1, 0, 0, 45); container.Position = UDim2.new(0, 0, 0, yPos)
-	container.BackgroundTransparency = 1; container.Parent = parent; container:SetAttribute("BaseZ", 2)
-
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, 0, 0, 20); title.BackgroundTransparency = 1
-	title.Text = textStr .. ": " .. tostring(defaultVal); title.TextColor3 = THEME.TextGray
-	title.TextXAlignment = Enum.TextXAlignment.Left; title.Font = Enum.Font.GothamMedium; title.TextSize = 13
-	title.Parent = container; title:SetAttribute("BaseZ", 3)
-
-	local track = Instance.new("Frame")
-	track.Size = UDim2.new(1, 0, 0, 8); track.Position = UDim2.new(0, 0, 0, 28)
-	track.BackgroundColor3 = Color3.fromRGB(60, 60, 70); track.Parent = container; track:SetAttribute("BaseZ", 3)
-	local tCorner = Instance.new("UICorner"); tCorner.CornerRadius = UDim.new(1,0); tCorner.Parent = track
-
-	local fill = Instance.new("Frame")
-	fill.Size = UDim2.new((defaultVal-minVal)/(maxVal-minVal), 0, 1, 0)
-	fill.BackgroundColor3 = THEME.Accent; fill.Parent = track; fill:SetAttribute("BaseZ", 3)
-	fill:SetAttribute("IsAccentFill", true) 
-	local fCorner = Instance.new("UICorner"); fCorner.CornerRadius = UDim.new(1,0); fCorner.Parent = fill
-
-	local knob = Instance.new("TextButton")
-	knob.AnchorPoint = Vector2.new(0.5, 0.5); knob.Size = UDim2.fromOffset(18, 18)
-	knob.Position = UDim2.new((defaultVal-minVal)/(maxVal-minVal), 0, 0.5, 0)
-	knob.BackgroundColor3 = Color3.new(1, 1, 1); knob.Text = ""; knob.AutoButtonColor = false
-	knob.Parent = track; knob:SetAttribute("BaseZ", 4)
-	local kCorner = Instance.new("UICorner"); kCorner.CornerRadius = UDim.new(1,0); kCorner.Parent = knob
-
-	local draggingSlider = false
-	local function updateValue(inputX)
-		if track.AbsoluteSize.X <= 0 then return end
-		local relX = math.clamp((inputX - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
-		fill.Size = UDim2.new(relX, 0, 1, 0); knob.Position = UDim2.new(relX, 0, 0.5, 0)
-		local val = minVal + relX * (maxVal - minVal)
-		title.Text = textStr .. ": " .. (type(defaultVal) == "number" and math.floor(val) or tostring(val))
-		callback(val)
-	end
-	track.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingSlider = true; updateValue(input.Position.X) end end)
-	knob.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingSlider = true end end)
-	UserInputService.InputChanged:Connect(function(input) if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then updateValue(input.Position.X) end end)
-	UserInputService.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingSlider = false end end)
-end
-
--- ==================== 4. 功能实现 ====================
-
-local function openHomeWindow()
-	local content = createWindow("📊 性能与状态", 190)
-	local fpsLabel = Instance.new("TextLabel"); fpsLabel.Size = UDim2.new(1, 0, 0, 30); fpsLabel.BackgroundTransparency = 1
-	fpsLabel.Text = "FPS: 计算中..."; fpsLabel.TextColor3 = THEME.TextWhite; fpsLabel.TextXAlignment = Enum.TextXAlignment.Left; fpsLabel.Font = Enum.Font.GothamBold; fpsLabel.Parent = content; fpsLabel:SetAttribute("BaseZ", 2)
-
-	local pingLabel = Instance.new("TextLabel"); pingLabel.Size = UDim2.new(1, 0, 0, 30); pingLabel.Position = UDim2.new(0, 0, 0, 30); pingLabel.BackgroundTransparency = 1
-	pingLabel.Text = "Ping: 计算中..."; pingLabel.TextColor3 = THEME.TextWhite; pingLabel.TextXAlignment = Enum.TextXAlignment.Left; pingLabel.Font = Enum.Font.GothamBold; pingLabel.Parent = content; pingLabel:SetAttribute("BaseZ", 2)
-
-	local frames = 0; local lastTime = tick(); local connection
-	connection = RunService.RenderStepped:Connect(function()
-		if not content.Parent then connection:Disconnect() return end
-		frames = frames + 1; local now = tick()
-		if now - lastTime >= 1 then
-			fpsLabel.Text = string.format("FPS: %d", frames)
-			pcall(function() pingLabel.Text = string.format("Ping: %d ms", math.floor(player:GetNetworkPing() * 1000)) end)
-			frames = 0; lastTime = now
-		end
-	end)
-	createActionBtn(content, "🔄 重置角色", 75, false, function() if player.Character and player.Character:FindFirstChild("Humanoid") then player.Character.Humanoid.Health = 0 end end)
-end
-
-local function openSettingsWindow()
-	local content = createWindow("⚡ 属性与主题调节", 340)
-	createSlider(content, "移动速度", 16, 300, GlobalState.TargetWalkSpeed, 0, function(val)
-		GlobalState.TargetWalkSpeed = val
-		if player.Character and player.Character:FindFirstChild("Humanoid") then player.Character.Humanoid.WalkSpeed = val end
-	end)
-	createSlider(content, "跳跃高度", 50, 400, GlobalState.TargetJumpPower, 55, function(val)
-		GlobalState.TargetJumpPower = val
-		if player.Character and player.Character:FindFirstChild("Humanoid") then player.Character.Humanoid.UseJumpPower = true; player.Character.Humanoid.JumpPower = val end
-	end)
-	
-	local colorTitle = Instance.new("TextLabel")
-	colorTitle.Size = UDim2.new(1, 0, 0, 30); colorTitle.Position = UDim2.new(0, 0, 0, 110)
-	colorTitle.BackgroundTransparency = 1; colorTitle.Text = "🎨 选择控制中心主题颜色:"
-	colorTitle.TextColor3 = THEME.TextWhite; colorTitle.TextXAlignment = Enum.TextXAlignment.Left; colorTitle.Font = Enum.Font.GothamBold; colorTitle.TextSize = 14
-	colorTitle.Parent = content; colorTitle:SetAttribute("BaseZ", 2)
-
-	local btnLayout = Instance.new("Frame")
-	btnLayout.Size = UDim2.new(1, 0, 0, 40); btnLayout.Position = UDim2.new(0, 0, 0, 145)
-	btnLayout.BackgroundTransparency = 1; btnLayout.Parent = content; btnLayout:SetAttribute("BaseZ", 2)
-	
-	local hList = Instance.new("UIListLayout")
-	hList.FillDirection = Enum.FillDirection.Horizontal; hList.Padding = UDim.new(0, 8)
-	hList.Parent = btnLayout
-
-	local function changeTheme(presetName)
-		local preset = ThemePresets[presetName]
-		if not preset then return end
-		THEME.Accent = preset.Color
-		THEME.AccentGrad = preset.Grad
-		
-		pcall(function()
-			TweenService:Create(islandGrad, TweenInfo.new(0.5), {Color = THEME.AccentGrad}):Play()
-			islandStroke.Color = THEME.Accent
-			for _, obj in ipairs(screenGui:GetDescendants()) do
-				if obj:IsA("GuiObject") then
-					if obj:GetAttribute("IsAccentBtn") then
-						TweenService:Create(obj, TweenInfo.new(0.5), {BackgroundColor3 = THEME.Accent}):Play()
-					elseif obj:GetAttribute("IsAccentFill") then
-						TweenService:Create(obj, TweenInfo.new(0.5), {BackgroundColor3 = THEME.Accent}):Play()
-					end
-				end
-			end
-		end)
-		playSound(sndToggle)
-	end
-
-	for name, preset in pairs(ThemePresets) do
-		local cBtn = Instance.new("TextButton")
-		cBtn.Size = UDim2.fromOffset(45, 35); cBtn.BackgroundColor3 = preset.Color
-		cBtn.Text = ""; cBtn.AutoButtonColor = false; cBtn.Parent = btnLayout; cBtn:SetAttribute("BaseZ", 3)
-		local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 8); cc.Parent = cBtn
-		cBtn.Activated:Connect(function() changeTheme(name) end)
-	end
-end
-
-local savedCFrame = nil
-local function openToolsWindow()
-	local content = createWindow("🛠️ 神仙实用工具", 460)
-	
-	createActionBtn(content, "🕊️ 自由飞行模式", 0, true, function(state)
-		GlobalState.IsFlying = state
-		local char = player.Character
-		if not char or not char:FindFirstChild("HumanoidRootPart") then return end
-		local hrp = char.HumanoidRootPart; local hum = char:FindFirstChild("Humanoid")
-		if state then
-			if hum then hum.PlatformStand = true end
-			GlobalState.FlyBV = Instance.new("BodyVelocity"); GlobalState.FlyBV.Name = "FlyBV"; GlobalState.FlyBV.MaxForce = Vector3.new(math.huge, math.huge, math.huge); GlobalState.FlyBV.Velocity = Vector3.new(0,0,0); GlobalState.FlyBV.Parent = hrp
-			GlobalState.FlyConn = RunService.Heartbeat:Connect(function()
-				if not char.Parent or not hrp.Parent or not GlobalState.IsFlying then if GlobalState.FlyConn then GlobalState.FlyConn:Disconnect() end return end
-				local cam = workspace.CurrentCamera; local moveDir = Vector3.new(0,0,0)
-				if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir = moveDir + cam.CFrame.LookVector end
-				if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir = moveDir - cam.CFrame.LookVector end
-				if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir = moveDir - cam.CFrame.RightVector end
-				if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir = moveDir + cam.CFrame.RightVector end
-				if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir = moveDir + Vector3.new(0,1,0) end
-				if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir = moveDir - Vector3.new(0,1,0) end
-				if moveDir.Magnitude > 0 then GlobalState.FlyBV.Velocity = moveDir.Unit * 60 else GlobalState.FlyBV.Velocity = Vector3.new(0,0,0) end
-			end)
-		else
-			if hum then hum.PlatformStand = false end
-			if GlobalState.FlyBV then GlobalState.FlyBV:Destroy(); GlobalState.FlyBV = nil end
-			if GlobalState.FlyConn then GlobalState.FlyConn:Disconnect(); GlobalState.FlyConn = nil end
-		end
-	end, GlobalState.IsFlying)
-
-	createActionBtn(content, "🦇 蝙蝠侠钩锁", 45, false, function()
-		local cam = workspace.CurrentCamera
-		local myChar = player.Character
-		if myChar and myChar:FindFirstChild("HumanoidRootPart") then
-			local hrp = myChar.HumanoidRootPart
-			local ray = Ray.new(cam.CFrame.Position, cam.CFrame.LookVector * 1000)
-			local hitPart, hitPos = workspace:FindPartOnRay(ray, myChar)
-			if hitPos then
-				local bv = Instance.new("BodyVelocity", hrp)
-				bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-				bv.Velocity = (hitPos - hrp.Position).Unit * 150
-				task.delay(0.5, function() bv:Destroy() end)
-			end
-		end
-	end)
-
-	createActionBtn(content, "👻 穿墙模式 (Noclip)", 90, true, function(state)
-		GlobalState.IsNoclipping = state
-		if state then
-			GlobalState.NoclipConn = RunService.Stepped:Connect(function()
-				if player.Character then
-					for _, v in pairs(player.Character:GetDescendants()) do if v:IsA("BasePart") and v.CanCollide then v.CanCollide = false end end
-				end
-			end)
-		elseif GlobalState.NoclipConn then GlobalState.NoclipConn:Disconnect() end
-	end, GlobalState.IsNoclipping)
-	
-	createActionBtn(content, "🎣 自动按E (自动交互)", 135, true, function(state)
-		GlobalState.IsAutoPrompt = state
-		if state then
-			GlobalState.AutoPromptConn = task.spawn(function()
-				while GlobalState.IsAutoPrompt do
-					task.wait(0.3)
-					local char = player.Character
-					if char and char:FindFirstChild("HumanoidRootPart") then
-						for _, v in pairs(workspace:GetDescendants()) do
-							if v:IsA("ProximityPrompt") and v.Enabled then
-								local obj = v.Parent
-								if obj and obj:IsA("BasePart") and (obj.Position - char.HumanoidRootPart.Position).Magnitude < 15 then
-									pcall(function() fireproximityprompt(v) end)
-								end
-							end
-						end
-					end
-				end
-			end)
-		elseif GlobalState.AutoPromptConn then task.cancel(GlobalState.AutoPromptConn); GlobalState.AutoPromptConn = nil end
-	end, GlobalState.IsAutoPrompt)
-
-	createActionBtn(content, "🎈 变大 (3倍体型)", 180, false, function()
-		local char = player.Character
-		if char and char:FindFirstChild("Humanoid") then
-			for _, v in pairs(char.Humanoid:GetChildren()) do
-				if v:IsA("NumberValue") and v.Name:find("Scale") then v.Value = 3 end
-			end
-		end
-	end)
-
-	createActionBtn(content, "🐜 变小 (0.3倍)", 225, false, function()
-		local char = player.Character
-		if char and char:FindFirstChild("Humanoid") then
-			for _, v in pairs(char.Humanoid:GetChildren()) do
-				if v:IsA("NumberValue") and v.Name:find("Scale") then v.Value = 0.3 end
-			end
-		end
-	end)
-
-	createActionBtn(content, "🚀 超级弹射上天", 270, false, function()
-		local char = player.Character
-		if char and char:FindFirstChild("HumanoidRootPart") then
-			local bv = Instance.new("BodyVelocity", char.HumanoidRootPart)
-			bv.Velocity = Vector3.new(0, 500, 0); bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-			task.delay(1, function() bv:Destroy() end)
-		end
-	end)
-
-	createActionBtn(content, "💾 保存当前坐标", 315, false, function() if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then savedCFrame = player.Character.HumanoidRootPart.CFrame end end)
-	createActionBtn(content, "📍 传送回保存点", 360, false, function() if savedCFrame and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then player.Character.HumanoidRootPart.CFrame = savedCFrame end end)
-end
-
--- 🎵 极致美化的音乐播放器
-local function openMusicWindow()
-	local content = createWindow("🎵 云端音乐播放器", 380)
-	
-	-- 旋转黑胶唱片
-	local discBg = Instance.new("Frame")
-	discBg.Size = UDim2.fromOffset(100, 100); discBg.Position = UDim2.new(0.5, -50, 0, 0)
-	discBg.BackgroundColor3 = Color3.fromRGB(20, 20, 20); discBg.Parent = content; discBg:SetAttribute("BaseZ", 2)
-	local discCorner = Instance.new("UICorner"); discCorner.CornerRadius = UDim.new(1,0); discCorner.Parent = discBg
-
-	local discImg = Instance.new("ImageLabel")
-	discImg.Size = UDim2.fromScale(0.9, 0.9); discImg.Position = UDim2.fromScale(0.05, 0.05)
-	discImg.BackgroundTransparency = 1; discImg.Image = "rbxassetid://1316045217" -- 占位图，可替换封面
-	discImg.ImageColor3 = THEME.Accent; discImg.Parent = discBg
-	local diCorner = Instance.new("UICorner"); diCorner.CornerRadius = UDim.new(1,0); diCorner.Parent = discImg
-
-	local spinConn
-	task.spawn(function()
-		local rot = 0
-		while discBg.Parent do
-			rot = rot - 1
-			discImg.Rotation = rot
-			task.wait(0.03)
-		end
-	end)
-
-	local statusLbl = Instance.new("TextLabel"); statusLbl.Size = UDim2.new(1, 0, 0, 25); statusLbl.Position = UDim2.new(0, 0, 0, 105)
-	statusLbl.BackgroundTransparency = 1; statusLbl.Text = "状态: 准备就绪"; statusLbl.TextColor3 = THEME.TextWhite
-	statusLbl.TextXAlignment = Enum.TextXAlignment.Center; statusLbl.Font = Enum.Font.GothamBold; statusLbl.TextSize = 14
-	statusLbl.Parent = content; statusLbl:SetAttribute("BaseZ", 2)
-
-	-- 输入与控制
-	local inputBox = Instance.new("TextBox"); inputBox.Size = UDim2.new(0.65, 0, 0, 35); inputBox.Position = UDim2.new(0, 0, 0, 140)
-	inputBox.BackgroundColor3 = Color3.fromRGB(40, 40, 50); inputBox.TextColor3 = THEME.TextWhite; inputBox.PlaceholderText = "输入纯数字ID..."
-	inputBox.PlaceholderColor3 = THEME.TextGray; inputBox.Font = Enum.Font.GothamMedium; inputBox.TextSize = 13
-	inputBox.Text = ""; inputBox.ClearTextOnFocus = false; inputBox.Parent = content; inputBox:SetAttribute("BaseZ", 2)
-	local ibCorner = Instance.new("UICorner"); ibCorner.CornerRadius = UDim.new(0, 8); ibCorner.Parent = inputBox
-
-	local playBtn = Instance.new("TextButton"); playBtn.Size = UDim2.new(0.3, 0, 0, 35); playBtn.Position = UDim2.new(0.7, 0, 0, 140)
-	playBtn.BackgroundColor3 = THEME.Accent; playBtn.Text = "播放 ▶"; playBtn.TextColor3 = THEME.TextWhite; playBtn.Font = Enum.Font.GothamBold; playBtn.TextSize = 14
-	playBtn.Parent = content; playBtn:SetAttribute("BaseZ", 2); playBtn:SetAttribute("IsAccentBtn", true)
-	local pbCorner = Instance.new("UICorner"); pbCorner.CornerRadius = UDim.new(0, 8); pbCorner.Parent = playBtn
-
-	local isPlaying = false
-	playBtn.Activated:Connect(function()
-		if isPlaying then
-			MusicPlayer:Pause(); isPlaying = false; playBtn.Text = "播放 ▶"; playBtn.BackgroundColor3 = THEME.Accent
-			statusLbl.Text = "状态: 已暂停"
-		else
-			local cleanId = string.match(inputBox.Text, "%d+")
-			if cleanId then
-				statusLbl.Text = "状态: 正在加载音频..."; statusLbl.TextColor3 = THEME.Accent
-				pcall(function() MusicPlayer.SoundId = "rbxassetid://" .. cleanId; MusicPlayer:Play() end)
-				task.delay(2, function()
-					if MusicPlayer.TimeLength == 0 then
-						statusLbl.Text = "❌ 加载失败: 无版权/已下架"; statusLbl.TextColor3 = THEME.Danger; MusicPlayer:Stop()
-					else
-						isPlaying = true; playBtn.Text = "暂停 ⏸"; playBtn.BackgroundColor3 = THEME.Danger
-						statusLbl.Text = "正在播放 ID: " .. cleanId; statusLbl.TextColor3 = THEME.Success
-					end
-				end)
-			else statusLbl.Text = "❌ 错误: 请输入纯数字 ID"; statusLbl.TextColor3 = THEME.Danger end
-		end
-	end)
-
-	createActionBtn(content, "🎶 预设: 测试音 A", 185, false, function() inputBox.Text = "1836247391"; statusLbl.Text = "已填入，请点击播放"; statusLbl.TextColor3 = THEME.Success end)
-	createActionBtn(content, "🎶 预设: 测试音 B", 225, false, function() inputBox.Text = "9119861469"; statusLbl.Text = "已填入，请点击播放"; statusLbl.TextColor3 = THEME.Success end)
-
-	createSlider(content, "音量", 0, 1, 0.5, 270, function(val) MusicPlayer.Volume = val end)
-	createActionBtn(content, "⏹️ 彻底停止并卸载", 325, false, function()
-		MusicPlayer:Stop(); MusicPlayer.SoundId = ""; isPlaying = false; playBtn.Text = "播放 ▶"; playBtn.BackgroundColor3 = THEME.Accent
-		statusLbl.Text = "状态: 已停止"; statusLbl.TextColor3 = THEME.TextGray
-	end)
-end
-
-local espFolder = Instance.new("Folder", screenGui)
-local promptEspFolder = Instance.new("Folder", screenGui)
-local localGlow = nil
-local function openVisualsWindow()
-	local content = createWindow("👁️ 视觉增强", 400)
-	createActionBtn(content, "🔴 穿墙透视 (玩家)", 0, true, function(state)
-		if state then
-			for _, p in ipairs(Players:GetPlayers()) do
-				if p ~= player and p.Character then
-					local hl = Instance.new("Highlight"); hl.Name = p.Name; hl.Adornee = p.Character
-					hl.FillColor = Color3.fromRGB(255, 50, 50); hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; hl.Parent = espFolder
-				end
-			end
-		else espFolder:ClearAllChildren() end
-	end)
-	
-	createActionBtn(content, "👀 透视交互物 (箱子/物品)", 45, true, function(state)
-		if state then
-			for _, v in pairs(workspace:GetDescendants()) do
-				if v:IsA("ProximityPrompt") and v.Parent and v.Parent:IsA("BasePart") then
-					local hl = Instance.new("Highlight"); hl.Adornee = v.Parent
-					hl.FillColor = Color3.fromRGB(0, 255, 0); hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; hl.Name = "PromptHL"; hl.Parent = promptEspFolder
-				end
-			end
-		else promptEspFolder:ClearAllChildren() end
-	end)
-
-	createActionBtn(content, "🌈 全服染色 (恶搞)", 90, false, function()
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.Character then
-				local randomColor = Color3.new(math.random(), math.random(), math.random())
-				for _, v in pairs(p.Character:GetDescendants()) do
-					if v:IsA("BasePart") then pcall(function() v.Color = randomColor end) end
-				end
-			end
-		end
-	end)
-
-	createActionBtn(content, "❄️ 冻结全服 (本地)", 135, true, function(state)
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
-				if state then p.Character.HumanoidRootPart.Anchored = true
-				else p.Character.HumanoidRootPart.Anchored = false end
-			end
-		end
-	end)
-
-	createActionBtn(content, "🪩 迪斯科球", 180, true, function(state)
-		GlobalState.IsDisco = state
-		if state then
-			if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
-				local ball = Instance.new("Part", workspace)
-				ball.Shape = Enum.PartType.Ball
-				ball.Material = Enum.Material.Neon
-				ball.Color = THEME.Accent
-				ball.Size = Vector3.new(2, 2, 2)
-				ball.CanCollide = false
-				ball.Anchored = true
-				ball.Transparency = 0.2
-				GlobalState.DiscoBall = ball
-				
-				task.spawn(function()
-					local angle = 0
-					while GlobalState.IsDisco and ball.Parent do
-						angle = angle + 0.1
-						ball.CFrame = CFrame.new(player.Character.HumanoidRootPart.Position + Vector3.new(0, 8, 0)) * CFrame.Angles(angle, angle, angle)
-						task.wait(0.03)
-					end
-					if ball then ball:Destroy() end
-				end)
-			end
-		elseif GlobalState.DiscoBall then GlobalState.DiscoBall:Destroy(); GlobalState.DiscoBall = nil end
-	end)
-
-	createActionBtn(content, "👻 残影拖尾", 225, true, function(state)
-		GlobalState.IsGhostTrail = state
-		local char = player.Character
-		if state and char and char:FindFirstChild("HumanoidRootPart") then
-			local hrp = char.HumanoidRootPart
-			local a0 = Instance.new("Attachment", hrp); a0.Position = Vector3.new(0, 1, 0)
-			local a1 = Instance.new("Attachment", hrp); a1.Position = Vector3.new(0, -1, 0)
-			local trail = Instance.new("Trail")
-			trail.Attachment0 = a0; trail.Attachment1 = a1
-			trail.Lifetime = 1; trail.MinLength = 0.1
-			trail.Color = ColorSequence.new(THEME.Accent, THEME.Danger)
-			trail.Parent = hrp
-			GlobalState.GhostTrailConn = trail
-		else
-			if GlobalState.GhostTrailConn then GlobalState.GhostTrailConn:Destroy(); GlobalState.GhostTrailConn = nil end
-		end
-	end, GlobalState.IsGhostTrail)
-
-	createActionBtn(content, "🌫️ 本地隐身", 270, true, function(state)
-		local function setTransparency(val) if player.Character then for _, v in pairs(player.Character:GetDescendants()) do if v:IsA("BasePart") or v:IsA("Decal") then v.LocalTransparencyModifier = val end end end end
-		if state then
-			setTransparency(1)
-			local c = player.CharacterAdded:Connect(function() task.wait(0.5); setTransparency(1) end)
-			content.Destroying:Connect(function() c:Disconnect(); setTransparency(0) end)
-		else setTransparency(0) end
-	end)
-	
-	createActionBtn(content, "🌙 全局夜视", 315, true, function(state)
-		if state then Lighting.Ambient = Color3.fromRGB(150, 150, 150); Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 150)
-		else Lighting.Ambient = Color3.fromRGB(70, 70, 70); Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128) end
-	end)
-end
-
-local function openUtilsWindow()
-	local content = createWindow("📌 坐标与快捷操作", 240)
-	local coordLabel = Instance.new("TextLabel"); coordLabel.Size = UDim2.new(1, 0, 0, 30); coordLabel.BackgroundTransparency = 1
-	coordLabel.Text = "坐标获取中..."; coordLabel.TextColor3 = THEME.Success; coordLabel.TextXAlignment = Enum.TextXAlignment.Left; coordLabel.Font = Enum.Font.GothamBold; coordLabel.TextSize = 14
-	coordLabel.Parent = content; coordLabel:SetAttribute("BaseZ", 2)
-
-	local updateCoordConn
-	updateCoordConn = RunService.RenderStepped:Connect(function()
-		if not content.Parent then updateCoordConn:Disconnect() return end
-		local char = player.Character
-		if char and char:FindFirstChild("HumanoidRootPart") then
-			local pos = char.HumanoidRootPart.Position
-			coordLabel.Text = string.format("📍 X: %d, Y: %d, Z: %d", pos.X, pos.Y, pos.Z)
-		end
-	end)
-
-	createActionBtn(content, "🎯 传送到准星位置", 40, false, function()
-		local cam = workspace.CurrentCamera
-		if cam then
-			local ray = Ray.new(cam.CFrame.Position, cam.CFrame.LookVector * 1000)
-			local hitPart, hitPos = workspace:FindPartOnRay(ray, player.Character)
-			if hitPos and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
-				player.Character.HumanoidRootPart.CFrame = CFrame.new(hitPos + Vector3.new(0, 5, 0))
-			end
-		end
-	end)
-	createActionBtn(content, "☀️ 清除环境特效 (去雾/去雨)", 85, false, function()
-		Lighting.FogEnd = 100000; Lighting.FogStart = 0
-		for _, v in pairs(Lighting:GetChildren()) do if v:IsA("Atmosphere") then v.Density = 0 end end
-	end)
-end
-
-local function openPlayerWindow()
-	local content = createWindow("👥 玩家列表与聊天", 320)
-	
-	local inputBox = Instance.new("TextBox"); inputBox.Size = UDim2.new(0.65, 0, 0, 35); inputBox.Position = UDim2.new(0, 0, 0, 0)
-	inputBox.BackgroundColor3 = Color3.fromRGB(40, 40, 50); inputBox.TextColor3 = THEME.TextWhite; inputBox.PlaceholderText = "输入聊天内容..."
-	inputBox.PlaceholderColor3 = THEME.TextGray; inputBox.Font = Enum.Font.GothamMedium; inputBox.TextSize = 13
-	inputBox.Text = ""; inputBox.ClearTextOnFocus = false; inputBox.Parent = content; inputBox:SetAttribute("BaseZ", 2)
-	local ibCorner = Instance.new("UICorner"); ibCorner.CornerRadius = UDim.new(0, 8); ibCorner.Parent = inputBox
-
-	local sendBtn = createActionBtn(content, "💬 发送", 0, false, function()
-		local text = inputBox.Text
-		if text ~= "" then
-			local chatEvent = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
-			if chatEvent and chatEvent:FindFirstChild("SayMessageRequest") then
-				chatEvent.SayMessageRequest:FireServer(text, "All")
-			end
-		end
-	end)
-	sendBtn.Position = UDim2.new(0.7, 0, 0, 0)
-	sendBtn.Size = UDim2.new(0.3, 0, 0, 35)
-	
-	local scroll = Instance.new("ScrollingFrame"); scroll.Size = UDim2.new(1, 0, 1, -85); scroll.Position = UDim2.new(0, 0, 0, 45)
-	scroll.BackgroundTransparency = 1; scroll.ScrollBarThickness = 4; scroll.Parent = content; scroll:SetAttribute("BaseZ", 2)
-	local list = Instance.new("UIListLayout"); list.Padding = UDim.new(0, 8); list.Parent = scroll
-
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= player then
-			local health = p.Character and p.Character:FindFirstChild("Humanoid") and math.floor(p.Character.Humanoid.Health) .. " HP" or "未知"
-			local pBtn = Instance.new("TextButton"); pBtn.Size = UDim2.new(1, -8, 0, 36); pBtn.BackgroundColor3 = THEME.BgPanel
-			pBtn.Text = string.format("%s (%s)", p.Name, health); pBtn.TextColor3 = THEME.TextWhite; pBtn.Font = Enum.Font.GothamBold; pBtn.TextSize = 13
-			pBtn.Parent = scroll; pBtn:SetAttribute("BaseZ", 2)
-			local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = pBtn
-			pBtn.Activated:Connect(function()
-				playSound(sndClick)
-				local char = player.Character; local targetChar = p.Character
-				if char and char:FindFirstChild("HumanoidRootPart") and targetChar and targetChar:FindFirstChild("HumanoidRootPart") then
-					char.HumanoidRootPart.CFrame = targetChar.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3)
-				end
-			end)
-		end
-	end
-end
-
-local function openAntiCheatWindow()
-	local content = createWindow("🛡️ 智能安全中心", 300)
-	local statusLabel = Instance.new("TextLabel"); statusLabel.Size = UDim2.new(1, 0, 0, 40); statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "状态: 监控中... 未检测到服务器干预"; statusLabel.TextColor3 = THEME.Success; statusLabel.TextXAlignment = Enum.TextXAlignment.Left; statusLabel.Font = Enum.Font.GothamBold; statusLabel.TextSize = 13
-	statusLabel.TextWrapped = true; statusLabel.Parent = content; statusLabel:SetAttribute("BaseZ", 2)
-
-	local logScroll = Instance.new("ScrollingFrame"); logScroll.Size = UDim2.new(1, 0, 1, -100); logScroll.Position = UDim2.new(0, 0, 0, 45)
-	logScroll.BackgroundColor3 = Color3.fromRGB(20, 20, 25); logScroll.BorderSizePixel = 0; logScroll.ScrollBarThickness = 3; logScroll.Parent = content; logScroll:SetAttribute("BaseZ", 2)
-	local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 8); sc.Parent = logScroll
-	local list = Instance.new("UIListLayout"); list.Padding = UDim.new(0, 5); list.Parent = logScroll
-
-	local function addLog(text, color)
-		local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(1, -10, 0, 25); lbl.BackgroundTransparency = 1
-		lbl.Text = text; lbl.TextColor3 = color or THEME.TextGray; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Font = Enum.Font.GothamMedium; lbl.TextSize = 12
-		lbl.Parent = logScroll
-	end
-
-	createActionBtn(content, "🛡️ 紧急断臂求生 (立刻关闭危险功能)", 210, false, function() PanicDisableCheats("你手动触发了紧急自保！") end)
-
-	local checkConn
-	checkConn = task.spawn(function()
-		while content.Parent do
-			task.wait(0.5)
-			local char = player.Character
-			if char then
-				local hum = char:FindFirstChild("Humanoid"); local hrp = char:FindFirstChild("HumanoidRootPart")
-				if hum and hrp then
-					local triggered = false; local reason = ""
-					if GlobalState.TargetWalkSpeed > 25 and math.abs(hum.WalkSpeed - GlobalState.TargetWalkSpeed) > 10 then triggered = true; reason = "移动速度被服务器强制重置" end
-					if GlobalState.IsFlying and hum.FloorMaterial ~= Enum.Material.Air and not hrp:FindFirstChild("FlyBV") then triggered = true; reason = "飞行状态被服务器强制中断" end
-					if GlobalState.IsNoclipping and (hum:GetState() == Enum.HumanoidStateType.Ragdoll or hum:GetState() == Enum.HumanoidStateType.FallingDown) then triggered = true; reason = "疑似穿墙触发物理回弹" end
-					
-					if triggered then
-						statusLabel.Text = "⚠️ 警告: 检测到服务器反作弊干预！\n已自动关闭所有危险功能保命。"; statusLabel.TextColor3 = THEME.Danger
-						addLog("[警告] 触发原因: " .. reason, THEME.Danger); addLog("[系统] 已执行断臂求生，恢复安全属性。", THEME.Success)
-						playSound(sndWarn); PanicDisableCheats(reason); task.wait(3)
-					end
-				end
-			end
-		end
-	end)
-
-	local warnConn = GlobalState.AntiCheatWarning.Event:Connect(function(reason)
-		if content.Parent then statusLabel.Text = "⚠️ 警告: " .. reason .. "\n已自动执行断臂求生！"; statusLabel.TextColor3 = THEME.Danger; addLog("[系统] 已强制恢复: " .. reason, THEME.Danger) end
-	end)
-
-	content.Destroying:Connect(function() if checkConn then task.cancel(checkConn) end; if warnConn then warnConn:Disconnect() end end)
-end
-
-local function openCombatWindow()
-	local content = createWindow("⚔️ 战斗中心 (终极火力)", 480)
-	
-	createActionBtn(content, "💥 范围斩杀 (Kill Aura)", 0, true, function(state)
-		GlobalState.IsKillAura = state
-		if state then
-			GlobalState.KillAuraConn = task.spawn(function()
-				while GlobalState.IsKillAura do
-					task.wait(0.5)
-					local myChar = player.Character
-					if myChar and myChar:FindFirstChild("HumanoidRootPart") then
-						local myPos = myChar.HumanoidRootPart.Position
-						for _, p in ipairs(Players:GetPlayers()) do
-							if p ~= player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
-								local enemyHum = p.Character:FindFirstChild("Humanoid")
-								if enemyHum and (p.Character.HumanoidRootPart.Position - myPos).Magnitude < 30 then
-									enemyHum.Health = 0
-								end
-							end
-						end
-					end
-				end
-			end)
-		elseif GlobalState.KillAuraConn then task.cancel(GlobalState.KillAuraConn); GlobalState.KillAuraConn = nil end
-	end, GlobalState.IsKillAura)
-
-	createActionBtn(content, "☄️ 陨石天降", 45, false, function()
-		local cam = workspace.CurrentCamera
-		if cam then
-			local ray = Ray.new(cam.CFrame.Position, cam.CFrame.LookVector * 1000)
-			local hitPart, hitPos = workspace:FindPartOnRay(ray, player.Character)
-			if hitPos then
-				local meteor = Instance.new("Part", workspace)
-				meteor.Shape = Enum.PartType.Ball; meteor.Material = Enum.Material.Neon
-				meteor.Color = Color3.fromRGB(255, 100, 0); meteor.Size = Vector3.new(10, 10, 10)
-				meteor.Position = hitPos + Vector3.new(0, 100, 0); meteor.Anchored = true
-				TweenService:Create(meteor, TweenInfo.new(1), {Position = hitPos}):Play()
-				task.delay(1, function()
-					local expl = Instance.new("Explosion", workspace)
-					expl.Position = hitPos; expl.BlastRadius = 30
-					meteor:Destroy()
-				end)
-			end
-		end
-	end)
-
-	createActionBtn(content, "🛡️ 无敌模式 (God Mode)", 90, true, function(state)
-		GlobalState.IsGodMode = state
-		if state then
-			GlobalState.GodModeConn = task.spawn(function()
-				while GlobalState.IsGodMode do
-					task.wait(0.1)
-					local char = player.Character
-					if char then
-						local hum = char:FindFirstChild("Humanoid")
-						if hum and hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
-					end
-				end
-			end)
-		elseif GlobalState.GodModeConn then task.cancel(GlobalState.GodModeConn); GlobalState.GodModeConn = nil end
-	end, GlobalState.IsGodMode)
-
-	createActionBtn(content, "🥊 暴力 Hitbox (范围扩大)", 135, true, function(state)
-		GlobalState.IsHitboxExpand = state
-		if state then
-			GlobalState.HitboxConn = RunService.Stepped:Connect(function()
-				local char = player.Character
-				if char then
-					for _, v in pairs(char:GetDescendants()) do
-						if v:IsA("BasePart") and not v:IsA("MeshPart") then v.Size = Vector3.new(10, 10, 10) end
-					end
-				end
-			end)
-		else
-			if GlobalState.HitboxConn then GlobalState.HitboxConn:Disconnect(); GlobalState.HitboxConn = nil end
-			local char = player.Character
-			if char then
-				local hum = char:FindFirstChild("Humanoid")
-				if hum then pcall(function() hum:BuildRigFromAttachments() end) end
-			end
-		end
-	end, GlobalState.IsHitboxExpand)
-
-	createActionBtn(content, "⚔️ 自动攻击 (极速)", 180, true, function(state)
-		GlobalState.IsAutoAttack = state
-		if state then
-			GlobalState.AutoAttackConn = task.spawn(function()
-				while GlobalState.IsAutoAttack do
-					task.wait(0.05)
-					local char = player.Character
-					if char then
-						local tool = char:FindFirstChildOfClass("Tool")
-						if tool then pcall(function() tool:Activate() end) end
-						pcall(function()
-							local vim = game:GetService("VirtualInputManager")
-							vim:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-							task.wait(0.01)
-							vim:SendMouseButtonEvent(0, 0, 0, false, game, 1)
-						end)
-					end
-				end
-			end)
-		else
-			if GlobalState.AutoAttackConn then task.cancel(GlobalState.AutoAttackConn); GlobalState.AutoAttackConn = nil end
-		end
-	end, GlobalState.IsAutoAttack)
-
-	createActionBtn(content, "🎯 自动索敌 (Auto-Aim)", 225, true, function(state)
-		GlobalState.IsAutoAim = state
-		if state then
-			GlobalState.AutoAimConn = RunService.RenderStepped:Connect(function()
-				local closest = math.huge; local target = nil; local myChar = player.Character
-				if myChar and myChar:FindFirstChild("HumanoidRootPart") then
-					for _, p in ipairs(Players:GetPlayers()) do
-						if p ~= player and p.Character and p.Character:FindFirstChild("Head") then
-							local dist = (p.Character.Head.Position - myChar.HumanoidRootPart.Position).Magnitude
-							if dist < closest then closest = dist; target = p.Character.Head end
-						end
-					end
-					if target and closest < 200 then
-						workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, target.Position)
-					end
-				end
-			end)
-		elseif GlobalState.AutoAimConn then GlobalState.AutoAimConn:Disconnect(); GlobalState.AutoAimConn = nil end
-	end, GlobalState.IsAutoAim)
-
-	createActionBtn(content, "🏃 自动奔跑 (Auto-Run)", 270, true, function(state)
-		GlobalState.IsAutoRun = state
-		if state then
-			GlobalState.AutoRunConn = task.spawn(function()
-				while GlobalState.IsAutoRun do
-					task.wait(0.1)
-					local char = player.Character
-					if char then
-						local hum = char:FindFirstChild("Humanoid")
-						if hum then hum:Move(workspace.CurrentCamera.CFrame.LookVector, false) end
-					end
-				end
-			end)
-		elseif GlobalState.AutoRunConn then task.cancel(GlobalState.AutoRunConn); GlobalState.AutoRunConn = nil end
-	end, GlobalState.IsAutoRun)
-
-	createActionBtn(content, "🦘 自动跳跃 (Auto-Jump)", 315, true, function(state)
-		GlobalState.IsAutoJump = state
-		if state then
-			GlobalState.AutoJumpConn = RunService.Heartbeat:Connect(function()
-				local char = player.Character
-				if char then
-					local hum = char:FindFirstChild("Humanoid")
-					if hum and hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-				end
-			end)
-		elseif GlobalState.AutoJumpConn then GlobalState.AutoJumpConn:Disconnect(); GlobalState.AutoJumpConn = nil end
-	end, GlobalState.IsAutoJump)
-
-	createActionBtn(content, "🪶 无掉落伤害", 360, true, function(state)
-		GlobalState.IsNoFall = state
-		if state then
-			local function hookChar(c)
-				if c and c:FindFirstChild("Humanoid") then
-					GlobalState.NoFallConn = c.Humanoid.StateChanged:Connect(function(old, new)
-						if new == Enum.HumanoidStateType.Landed then c.Humanoid.Health = c.Humanoid.MaxHealth end
-					end)
-				end
-			end
-			hookChar(player.Character)
-			local cConn = player.CharacterAdded:Connect(function(newChar) 
-				task.wait(0.5)
-				if GlobalState.IsNoFall then hookChar(newChar) end
-			end)
-			content.Destroying:Connect(function() cConn:Disconnect() end)
-		elseif GlobalState.NoFallConn then GlobalState.NoFallConn:Disconnect(); GlobalState.NoFallConn = nil end
-	end, GlobalState.IsNoFall)
-	
-	createActionBtn(content, "🛡️ 锁定血量 (本地)", 405, true, function(state)
-		GlobalState.IsLockHealth = state
-		if state then
-			GlobalState.LockHealthConn = task.spawn(function()
-				while GlobalState.IsLockHealth do
-					task.wait(0.5)
-					local char = player.Character
-					if char then
-						local hum = char:FindFirstChild("Humanoid")
-						if hum and hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
-					end
-				end
-			end)
-		elseif GlobalState.LockHealthConn then task.cancel(GlobalState.LockHealthConn); GlobalState.LockHealthConn = nil end
-	end, GlobalState.IsLockHealth)
-
-	createSlider(content, "视野缩放 (FOV)", 50, 120, workspace.CurrentCamera.FieldOfView, 450, function(val)
-		if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = val end
-	end)
-end
-
--- ==================== 绑定事件 ====================
-btnHome.Activated:Connect(openHomeWindow)
-btnSettings.Activated:Connect(openSettingsWindow)
-btnTools.Activated:Connect(openToolsWindow)
-btnVisuals.Activated:Connect(openVisualsWindow)
-btnUtils.Activated:Connect(openUtilsWindow) 
-btnPlayers.Activated:Connect(openPlayerWindow)
-btnAntiCheat.Activated:Connect(openAntiCheatWindow)
-btnMusic.Activated:Connect(openMusicWindow)
-btnAssist.Activated:Connect(openCombatWindow)
+-- ===== bootstrap =====
+-- features registered; build rows then restore saved state
+pcall(YGF.buildAll)
+pcall(YGF.loadOnce)
+pcall(U.notify, "YG Universal", "loaded: " .. tostring(#STATE.order) .. " features", 3)
