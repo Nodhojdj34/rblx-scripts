@@ -2501,6 +2501,29 @@ makeSlider("jumpValue",  "Jump Power",   50,   300,  10,  2)
 makeSlider("flySpeed",   "Fly Speed",    20,   200,  5,   3)
 makeSlider("espMaxDist", "ESP Distance", 200,  3000, 100, 4)
 
+-- 把当前 OPTS 的值刷到滑条外观上
+-- load() 恢复 opts 之后调用, 否则界面会停在默认值
+function YGF.syncSliders()
+    for _, s in ipairs(sliders) do
+        local v = tonumber(YGF.getOpt(s.key, s.minV))
+        if v then
+            local span = s.maxV - s.minV
+            local frac = 0
+            if span > 0 then
+                frac = (v - s.minV) / span
+                if frac < 0 then frac = 0 end
+                if frac > 1 then frac = 1 end
+            end
+            pcall(function()
+                s.fill.Size = UDim2.new(frac, 0, 1, 0)
+            end)
+            pcall(function()
+                s.val.Text = tostring(math.floor(v))
+            end)
+        end
+    end
+end
+
 -- ---------------------------------------------------------------------
 -- Reset
 -- ---------------------------------------------------------------------
@@ -2518,35 +2541,340 @@ local resetBtn = U.mk("TextButton", {
 }, settingsPage)
 U.mk("UICorner", { CornerRadius = UDim.new(0, 5) }, resetBtn)
 
+-- ===== 12b_presets.lua =====
+-- =====================================================================
+--  Presets -- 配置预设
+--  预设 = 给 snapshot() 的完整快照起个名字, 存起来
+--  应用 = 遍历快照里的 enabled, 把当前状态切到一致
+--  存储: LocalPlayer 属性 YGF_presets (JSON), 与 YGF_cfg 互不干扰
+-- =====================================================================
+
+local PRESET_ATTR = "YGF_presets"
+
+local P = {
+    list    = {},   -- { {name=..., blob=..., at=os.time()}, ... }
+    current = nil,
+}
+
+function P.raw()
+    local raw
+    pcall(function()
+        raw = LocalPlayer:GetAttribute(PRESET_ATTR)
+    end)
+    if type(raw) == "string" then
+        return raw
+    end
+    return ""
+end
+
+function P.flush()
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(P.list)
+    end)
+    if not ok then
+        return false
+    end
+
+    return pcall(function()
+        LocalPlayer:SetAttribute(PRESET_ATTR, encoded)
+    end)
+end
+
+function P.reload()
+    P.list = {}
+    local raw = P.raw()
+    if #raw == 0 then
+        return
+    end
+    local ok, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if ok and type(decoded) == "table" then
+        for _, item in ipairs(decoded) do
+            if type(item) == "table" and type(item.name) == "string"
+                and type(item.blob) == "table" then
+                table.insert(P.list, {
+                    name = item.name,
+                    blob = item.blob,
+                    at   = tonumber(item.at) or 0,
+                })
+            end
+        end
+    end
+end
+
+function P.find(name)
+    for i, item in ipairs(P.list) do
+        if item.name == name then
+            return item, i
+        end
+    end
+    return nil, nil
+end
+
+-- 存当前状态为新预设; 同名则覆盖
+function P.save(name)
+    if type(name) ~= "string" then
+        return false
+    end
+    name = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if #name == 0 or #name > 24 then
+        return false
+    end
+
+    local ok, blob = pcall(YGF.snapshot)
+    if not ok or type(blob) ~= "table" then
+        return false
+    end
+    -- snapshot 里没放功能名, 预设自己记一份清单便于展示
+    blob.names = {}
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f and f.enabled then
+            if blob.enabled[id] then
+                table.insert(blob.names, tostring(f.name))
+            end
+        end
+    end
+
+    local exist, idx = P.find(name)
+    if exist then
+        P.list[idx].blob = blob
+        P.list[idx].at   = os.time()
+    else
+        table.insert(P.list, { name = name, blob = blob, at = os.time() })
+    end
+    P.flush()
+    return true
+end
+
+-- 应用预设: 先全关, 再开快照里 enabled 的, 顺手写回 opts
+function P.apply(name)
+    local item = P.find(name)
+    if not item then
+        return false
+    end
+    local blob = item.blob
+
+    for _, id in ipairs(STATE.order) do
+        local f = STATE.byId[id]
+        if f and f.enabled then
+            pcall(YGF.toggle, id, false)
+        end
+    end
+
+    if type(blob.opts) == "table" and YGF.OPTS then
+        for k, v in pairs(blob.opts) do
+            local t = type(v)
+            if t == "number" or t == "boolean" then
+                YGF.OPTS[k] = v
+            end
+        end
+    end
+
+    if type(blob.enabled) == "table" then
+        for id, on in pairs(blob.enabled) do
+            if on == true and STATE.byId[id] then
+                pcall(YGF.toggle, id, true)
+            end
+        end
+    end
+
+    P.current = name
+    if YGF.syncSliders then
+        pcall(YGF.syncSliders)
+    end
+    pcall(YGF.save)
+    return true
+end
+
+function P.remove(name)
+    local _, idx = P.find(name)
+    if not idx then
+        return false
+    end
+    table.remove(P.list, idx)
+    P.flush()
+    return true
+end
+
+function P.names()
+    local out = {}
+    for _, item in ipairs(P.list) do
+        out[#out + 1] = item.name
+    end
+    return out
+end
+
+YGF.Presets = P
+
+P.reload()
+
+-- ===== 12c_presetsui.lua =====
+-- ---------------------------------------------------------------------
+-- Reset 事件 (按钮本体在上一段创建)
+-- ---------------------------------------------------------------------
 resetBtn.MouseButton1Click:Connect(function()
     pcall(function()
         LocalPlayer:SetAttribute("YGF_cfg", "")
+        LocalPlayer:SetAttribute("YGF_presets", "")
     end)
     U.notify("YG Universal", "Config cleared", 3)
 end)
 
-YGF.GUI.sliders = sliders
+-- ---------------------------------------------------------------------
+-- Presets UI
+-- ---------------------------------------------------------------------
+local presetHead = U.mk("TextLabel", {
+    Size             = UDim2.new(1, 0, 0, 16),
+    BackgroundTransparency = 1,
+    Text             = "PRESETS",
+    TextColor3       = T.accent,
+    TextXAlignment   = Enum.TextXAlignment.Left,
+    Font             = Enum.Font.GothamBold,
+    TextSize         = 11,
+    LayoutOrder      = 60,
+}, settingsPage)
 
--- 把当前 OPTS 里的值同步到滑条外观上
--- 用途: 配置加载完成后调用, 让界面显示存档值而不是默认值
-function YGF.syncSliders()
-    for _, s in ipairs(sliders) do
-        local v = tonumber(YGF.getOpt(s.key, s.minV))
-        if v then
-            local span = s.maxV - s.minV
-            local frac = 0
-            if span > 0 then
-                frac = math.clamp((v - s.minV) / span, 0, 1)
-            end
+local nameRow = U.mk("Frame", {
+    Size             = UDim2.new(1, 0, 0, 26),
+    BackgroundTransparency = 1,
+    LayoutOrder      = 61,
+}, settingsPage)
+
+local nameBox = U.mk("TextBox", {
+    Size             = UDim2.new(1, -92, 1, 0),
+    BackgroundColor3 = T.group,
+    BorderSizePixel  = 0,
+    Text             = "",
+    PlaceholderText  = "preset name...",
+    TextColor3       = T.text,
+    PlaceholderColor3 = T.textFaint,
+    Font             = Enum.Font.Gotham,
+    TextSize         = 12,
+    ClearTextOnFocus = false,
+}, nameRow)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, nameBox)
+U.mk("UIStroke", { Thickness = 1, Color = T.stroke }, nameBox)
+
+local saveBtn = U.mk("TextButton", {
+    Size             = UDim2.new(0, 86, 1, 0),
+    Position         = UDim2.new(1, -86, 0, 0),
+    BackgroundColor3 = T.accentBg,
+    BorderSizePixel  = 0,
+    Text             = "Save",
+    TextColor3       = T.accentText,
+    Font             = Enum.Font.GothamBold,
+    TextSize         = 12,
+    AutoButtonColor  = false,
+}, nameRow)
+U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, saveBtn)
+
+local presetHolder = U.mk("Frame", {
+    Name             = "PresetHolder",
+    Size             = UDim2.new(1, 0, 0, 0),
+    BackgroundTransparency = 1,
+    LayoutOrder      = 62,
+}, settingsPage)
+
+local presetLayout = U.mk("UIListLayout", {
+    Padding    = UDim.new(0, 4),
+    SortOrder  = Enum.SortOrder.LayoutOrder,
+}, presetHolder)
+
+local presetRows = {}
+
+local function dropAllRows()
+    for _, row in ipairs(presetRows) do
+        if row and row.frame then
             pcall(function()
-                s.fill.Size = UDim2.new(frac, 0, 1, 0)
-            end)
-            pcall(function()
-                s.val.Text = tostring(math.floor(v))
+                row.frame:Destroy()
             end)
         end
     end
+    presetRows = {}
 end
+
+local function addRow(name, order)
+    local frame = U.mk("Frame", {
+        Size             = UDim2.new(1, 0, 0, 26),
+        BackgroundColor3 = T.card,
+        BorderSizePixel  = 0,
+        LayoutOrder      = order,
+    }, presetHolder)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, frame)
+
+    local applyBtn = U.mk("TextButton", {
+        Size             = UDim2.new(1, -58, 1, 0),
+        BackgroundTransparency = 1,
+        Text             = tostring(name),
+        TextColor3       = T.text,
+        TextXAlignment   = Enum.TextXAlignment.Left,
+        Font             = Enum.Font.Gotham,
+        TextSize         = 12,
+        AutoButtonColor  = false,
+    }, frame)
+    U.mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, applyBtn)
+
+    local delBtn = U.mk("TextButton", {
+        Size             = UDim2.new(0, 50, 1, 0),
+        Position         = UDim2.new(1, -50, 0, 0),
+        BackgroundColor3 = T.danger,
+        BorderSizePixel  = 0,
+        Text             = "Del",
+        TextColor3       = T.dangerText,
+        Font             = Enum.Font.GothamBold,
+        TextSize         = 11,
+        AutoButtonColor  = false,
+    }, frame)
+    U.mk("UICorner", { CornerRadius = UDim.new(0, T.radiusXs) }, delBtn)
+
+    applyBtn.MouseButton1Click:Connect(function()
+        if YGF.Presets and YGF.Presets.apply and YGF.Presets.apply(name) then
+            U.notify("Presets", "applied: " .. tostring(name), 3)
+        else
+            U.notify("Presets", "not found: " .. tostring(name), 3)
+        end
+    end)
+
+    delBtn.MouseButton1Click:Connect(function()
+            if YGF.Presets and YGF.Presets.remove and YGF.Presets.remove(name) then
+                        U.notify("Presets", "deleted: " .. tostring(name), 3)
+        end
+    end)
+
+    table.insert(presetRows, { frame = frame })
+    return frame
+end
+
+function YGF.refreshPresetList()
+    dropAllRows()
+    local names = {}
+    if YGF.Presets and YGF.Presets.names then
+        names = YGF.Presets.names()
+    end
+    for i, n in ipairs(names) do
+        addRow(n, i)
+    end
+    presetHolder.Size = UDim2.new(1, 0, 0, #names * 30)
+end
+
+saveBtn.MouseButton1Click:Connect(function()
+    if not (YGF.Presets and YGF.Presets.save) then
+        return
+    end
+    local nm = nameBox.Text
+    if YGF.Presets.save(nm) then
+        nameBox.Text = ""
+        U.notify("Presets", "saved", 3)
+        pcall(YGF.refreshPresetList)
+    else
+        U.notify("Presets", "invalid name (1-24 chars)", 4)
+    end
+end)
+
+-- 定义已就位, 此处首次填充
+pcall(YGF.refreshPresetList)
 
 -- ===== 14_features3.lua =====
 --=====================================================================
